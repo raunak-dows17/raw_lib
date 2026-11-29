@@ -6,6 +6,7 @@ export type ErrorCode =
   | "FORBIDDEN"
   | "RATE_LIMITED"
   | "UNSUPPORTED_CAPABILITY"
+  | "UNKNOWN_INTENT"
   | "ADAPTER_ERROR"
   | "TIMEOUT"
   | "INTERNAL_ERROR"

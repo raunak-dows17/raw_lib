@@ -1,0 +1,194 @@
+import { PGlite } from "@electric-sql/pglite";
+import type { Pool } from "pg";
+import { describe, expect, it } from "vitest";
+import { createRawQl } from "../../src/index";
+import { postgres } from "../../src/postgres";
+import { contractSeed, runAdapterContractTests } from "./adapter-contract";
+
+type User = {
+  id: string;
+  name: string;
+  email: string;
+  role: string;
+  age: number;
+  tags?: string[];
+  plan?: string;
+  profile?: { city?: string };
+  deletedAt?: string | null;
+};
+
+function makeHarness() {
+  const pglite = new PGlite();
+  const pool = {
+    query: (sql: string, params?: unknown[]) => pglite.query(sql, params),
+  } as unknown as Pool;
+  const adapter = postgres({ pool });
+
+  return {
+    adapter,
+    db: createRawQl({ adapter }),
+    close: async () => {
+      await adapter.close();
+      await pglite.close();
+    },
+  };
+}
+
+runAdapterContractTests("postgres", async () => {
+  const harness = makeHarness();
+  await harness.db.execute({ op: "create", entity: "users", data: contractSeed.users });
+  await harness.db.execute({ op: "create", entity: "posts", data: contractSeed.posts });
+  return { db: harness.db, close: harness.close };
+});
+
+describe("postgres adapter specifics", () => {
+  it("filters on nested document paths", async () => {
+    const { db, close } = makeHarness();
+    await db.execute({
+      op: "create",
+      entity: "users",
+      data: [
+        { id: "a", name: "Ada", profile: { city: "London" } },
+        { id: "b", name: "Grace", profile: { city: "New York" } },
+      ],
+    });
+
+    const result = await db.execute<User[]>({
+      op: "list",
+      entity: "users",
+      where: { "profile.city": "London" },
+    });
+
+    expect(result.ok && result.data.map((user) => user.id)).toEqual(["a"]);
+    await close();
+  });
+
+  it("distinguishes a null value from a missing field", async () => {
+    const { db, close } = makeHarness();
+    await db.execute({
+      op: "create",
+      entity: "users",
+      data: [
+        { id: "a", name: "Ada", deletedAt: null },
+        { id: "b", name: "Grace" },
+      ],
+    });
+
+    const nulls = await db.execute<User[]>({
+      op: "list",
+      entity: "users",
+      where: { deletedAt: null },
+    });
+    const strictNull = await db.execute<User[]>({
+      op: "list",
+      entity: "users",
+      where: { deletedAt: { eq: null } },
+    });
+    const missing = await db.execute<User[]>({
+      op: "list",
+      entity: "users",
+      where: { deletedAt: { exists: false } },
+    });
+
+    expect(nulls.ok && nulls.data.map((user) => user.id).sort()).toEqual(["a", "b"]);
+    expect(strictNull.ok && strictNull.data.map((user) => user.id)).toEqual(["a"]);
+    expect(missing.ok && missing.data.map((user) => user.id)).toEqual(["b"]);
+    await close();
+  });
+
+  it("matches array membership and exclusion", async () => {
+    const { db, close } = makeHarness();
+    await db.execute({
+      op: "create",
+      entity: "users",
+      data: [
+        { id: "a", name: "Ada", tags: ["db", "ai"] },
+        { id: "b", name: "Grace", tags: ["compiler"] },
+        { id: "c", name: "Linus", tags: [] },
+      ],
+    });
+
+    const included = await db.execute<User[]>({
+      op: "list",
+      entity: "users",
+      where: { tags: { in: ["ai", "compiler"] } },
+    });
+    const excluded = await db.execute<User[]>({
+      op: "list",
+      entity: "users",
+      where: { tags: { nin: ["ai"] } },
+    });
+
+    expect(included.ok && included.data.map((user) => user.id).sort()).toEqual(["a", "b"]);
+    expect(excluded.ok && excluded.data.map((user) => user.id).sort()).toEqual(["b", "c"]);
+    await close();
+  });
+
+  it("matches Unicode text case-insensitively", async () => {
+    const { db, close } = makeHarness();
+    await db.execute({
+      op: "create",
+      entity: "users",
+      data: [
+        { id: "a", name: "Élodie" },
+        { id: "b", name: "Ada" },
+      ],
+    });
+
+    const result = await db.execute<User[]>({
+      op: "list",
+      entity: "users",
+      where: { name: { contains: "ÉLO" } },
+    });
+
+    expect(result.ok && result.data.map((user) => user.id)).toEqual(["a"]);
+    await close();
+  });
+
+  it("protects the id field on update", async () => {
+    const { db, close } = makeHarness();
+    const users = db.entity<User>("users");
+
+    await users.create({ data: { name: "Ada", email: "a@a.com", role: "admin", age: 30 } });
+    const first = await users.list();
+    const id = first.ok ? first.data[0]?.id : undefined;
+
+    await users.update({ id, data: { id: "hacked", age: 31 } } as never);
+    const found = await users.get({ id });
+
+    expect(found.ok && found.data?.id).toBe(id);
+    expect(found.ok && found.data?.age).toBe(31);
+    await close();
+  });
+
+  it("reports duplicate ids as CONFLICT", async () => {
+    const { db, close } = makeHarness();
+    await db.execute({ op: "create", entity: "users", data: { id: "same", name: "Ada" } });
+
+    const duplicate = await db.execute({
+      op: "create",
+      entity: "users",
+      data: { id: "same", name: "Grace" },
+    });
+
+    expect(duplicate.ok).toBe(false);
+    if (!duplicate.ok) expect(duplicate.error.code).toBe("CONFLICT");
+    await close();
+  });
+
+  it("creates tables lazily and can opt out", async () => {
+    const { db, close } = makeHarness();
+    const adapter = postgres({
+      pool: { query: () => Promise.reject(new Error("not used")) } as unknown as Pool,
+      autoCreate: false,
+    });
+    const isolated = createRawQl({ adapter });
+
+    const result = await isolated.execute({ op: "list", entity: "missing" });
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe("ADAPTER_ERROR");
+
+    await db.close();
+    await close();
+  });
+});
