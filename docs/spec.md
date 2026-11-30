@@ -478,11 +478,11 @@ token through RawAuth and, when it is missing or invalid, exchanges a refresh to
 `Authorization: Bearer`, the `rawly_at` cookie, or a custom resolver, and the refresh token from
 the `rawly_rt` cookie or a custom resolver.
 
-| Condition                               | Status |
-| --------------------------------------- | ------ |
-| Non-POST request                        | 405    |
-| Invalid JSON or missing `intents` array | 400    |
-| `required` and no session               | 401    |
+| Condition                               | Status          |
+| --------------------------------------- | --------------- |
+| Non-POST request                        | 405             |
+| Invalid JSON or missing `intents` array | 400             |
+| `required` and no session               | 401             |
 | Other thrown `RawLibError` by code      | 400/403/504/500 |
 
 Intent-level failures stay inside a `200` snapshot. The client helper
