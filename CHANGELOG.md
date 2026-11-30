@@ -3,6 +3,43 @@
 All notable changes to `raw_lib`. The format follows [Keep a Changelog](https://keepachangelog.com/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [2.2.0] - 2026-11-30
+
+Adds SQL adapters with the same RawQL language and `raw_lib/rawly`, an intent-based
+orchestration layer above RawQL, RawAuth, and the data agent.
+
+### Added
+
+- **SQLite adapter** (`raw_lib/sqlite`) — JSON documents in a `TEXT` column, filters compiled
+  to SQL, and the built-in `node:sqlite` driver (Node 22.5+, no native dependency).
+- **Postgres adapter** (`raw_lib/postgres`) — JSONB documents, GIN indexing, optional `pg` peer
+  dependency, schema support, and lazy table creation.
+- **Shared SQL layer** — one adapter implementation, dialect-specific SQL for filters, type
+  guards that preserve JSON semantics, escaped case-insensitive text matching, and array
+  membership.
+- **Rawly** (`raw_lib/rawly`) — declarative `Resource:operation` intents resolved by registered
+  handlers, deduplication, per-intent isolation and timeouts, Standard Schema input validation,
+  authorization, and a typed snapshot.
+- **Rawly transports** — a Web-standard `POST` handler with bearer/cookie auth and refresh
+  exchange, plus a typed client with header merging and error mapping.
+- **Examples and docs** — `examples/rawly-express`, SQL adapter and Rawly sections in the README
+  and protocol spec, ADR-0006 and ADR-0007.
+
+### Changed
+
+- Filter, sort, selection, pagination, and pipeline execution moved into shared core modules
+  (`matching`, `pipeline-runtime`) so memory, Mongo, SQLite, and Postgres use the same
+  semantics.
+- `UNKNOWN_INTENT` is a first-class error code.
+- Builds preserve `node:` import prefixes, required by `node:sqlite`.
+
+### Tests
+
+- The shared adapter contract now runs against SQLite (in-memory) and Postgres (PGlite), in
+  addition to memory and Mongo.
+- Rawly has unit coverage for registry, execution, dedupe, authorization, validation, timeouts,
+  HTTP status mapping, and the client, plus an auth integration test.
+
 ## [2.1.0] - 2026-11-25
 
 Adds the optional, zero-dependency `raw_lib/agent` subpath: a policy-enforced natural-language

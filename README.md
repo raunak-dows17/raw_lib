@@ -2,12 +2,12 @@
 
 Modular, adapter-driven query, validation, and authentication toolkit for Node.js.
 
-> Status: **2.1.1** — core, Mongo, validation, auth, OTP, and the policy-enforced
-> `raw_lib/agent` data agent are complete.
+> Status: **2.2.0** — core, Mongo, SQL, validation, auth, OTP, the policy-enforced
+> `raw_lib/agent` data agent, and the `raw_lib/rawly` intent layer are complete.
 
 See [`MIGRATION.md`](MIGRATION.md) if you are upgrading from 1.x, [`CHANGELOG.md`](CHANGELOG.md)
-for the release notes, and [`examples`](examples) for Express, Fastify, Hono, MCP, and the
-agent console.
+for the release notes, and [`examples`](examples) for Express, Fastify, Hono, MCP, the agent
+console, and the Rawly API.
 
 ## What it is
 
@@ -100,6 +100,56 @@ With the default `idField: "id"`, the adapter maps `id` to Mongo's `_id` and exp
 ObjectIds as strings, so the same entity code works against the memory adapter. Use
 `idField: "_id"` to work with raw Mongo documents, or a custom `idField` for your own key.
 Connections are opened lazily; call `db.close()` to release them.
+
+## SQL databases
+
+`raw_lib/sqlite` and `raw_lib/postgres` store each row as `id` plus a JSON `doc` column
+(`JSONB` on Postgres). Queries use the same `where` / `sort` / `page` / `select` / `pipeline`
+language as every other adapter — switching a database is a one-line change.
+
+```ts
+import { createRawQl } from "raw_lib";
+import { sqlite } from "raw_lib/sqlite";
+
+const db = createRawQl({
+  adapter: sqlite({ filename: "./data.db" }),
+  entities: {
+    users: { collection: "users" },
+  },
+});
+
+const users = db.entity<{ id: string; email: string }>("users");
+const page = await users.list({ where: { email: { endsWith: "@acme.com" } } });
+```
+
+SQLite uses the built-in `node:sqlite` driver, so there is no native dependency. It requires
+Node 22.5+; omit `filename` for an in-memory database.
+
+Postgres uses the `pg` driver:
+
+```bash
+npm install pg
+```
+
+```ts
+import { postgres } from "raw_lib/postgres";
+
+const db = createRawQl({
+  adapter: postgres({
+    connectionString: process.env.DATABASE_URL,
+    schema: "app",
+  }),
+});
+```
+
+Filters are compiled to SQL and pushed down to the database. Sorting, pagination, selection, and
+pipeline stages run through the same runtime as the memory adapter, so behaviour is identical
+across adapters. Tables are created lazily on first use; set `autoCreate: false` when migrations
+own the schema. Postgres also creates a GIN index on the document column.
+
+Updates are shallow merges: top-level keys in `data` replace existing values, and the id field
+is never changed. Duplicate ids surface as `CONFLICT`. Both adapters accept an existing
+`DatabaseSync` or `Pool` for tests and connection sharing.
 
 ## Validation
 
@@ -313,11 +363,120 @@ See [`examples/agent-console`](examples/agent-console) for a zero-key terminal d
 [`examples/agent-eval`](examples/agent-eval) for the eval runner and golden/adversarial
 datasets, and [`examples/mcp-server`](examples/mcp-server) for the read-only MCP server.
 
+## Rawly
+
+`raw_lib/rawly` is an intent layer above RawQL, RawAuth, and the data agent. Clients send
+declarative intents (`Resource:operation`) instead of calling one endpoint per screen; the server
+resolves each target through a registered handler and returns one snapshot.
+
+```ts
+import { createRawly } from "raw_lib/rawly";
+import { v } from "raw_lib/val";
+
+const rawly = createRawly({
+  db,
+  auth,
+  handlers: {
+    "User:me": ({ user }) => {
+      if (!user) throw new Error("Sign in to continue");
+      return user;
+    },
+
+    "Orders:list": async ({ db, user }) => {
+      const result = await db.entity("orders").list({ where: { userId: user!.id } });
+      if (!result.ok) throw result.error;
+      return result.data;
+    },
+
+    "Orders:create": {
+      kind: "write",
+      input: v.object({ item: v.string(), quantity: v.number().int().min(1) }),
+      handler: async ({ db, user }, input) => {
+        const result = await db.entity("orders").create({
+          data: { ...input, userId: user!.id, status: "open" },
+        });
+        if (!result.ok) throw result.error;
+        return result.data;
+      },
+    },
+  },
+  authorize: (intent, context) =>
+    intent.target !== "Admin:stats" || !!context.user?.roles?.includes("admin"),
+});
+```
+
+Clients submit a batch and receive a snapshot:
+
+```ts
+const snapshot = await rawly.run(
+  [
+    { kind: "read", target: "User:me", key: "me" },
+    { kind: "read", target: "Orders:list", key: "orders" },
+  ],
+  { accessToken },
+);
+
+// {
+//   results: {
+//     me: { ok: true, data: {...} },
+//     orders: { ok: true, data: [...] },
+//   },
+//   meta: { tookMs: 4, executed: 2, deduped: 0 }
+// }
+```
+
+- Identical intents in one snapshot share a single handler execution.
+- A failing intent never fails the rest of the snapshot; each result is `{ ok, data | error }`.
+- Handlers declare `kind` (`read`, `write`, `action`, `stream`) and may validate `input` with any
+  Standard Schema.
+- `authorize` runs before the handler. Rawly resolves sessions through RawAuth, including
+  refresh-token exchange, and exposes `user`, `session`, `request`, `services`, and an abort
+  `signal`.
+- Per-intent timeouts default to 10 seconds; batches are capped at 32 intents.
+
+### HTTP transport
+
+`rawlyHandler` is a Web-standard `POST` handler, so it runs in Next.js route handlers, Hono, Bun,
+Deno, and Workers:
+
+```ts
+import { rawlyHandler } from "raw_lib/rawly";
+
+export const POST = rawlyHandler({ rawly, required: true });
+```
+
+It reads a bearer token or `rawly_at` cookie, falls back to the `rawly_rt` refresh cookie, and
+maps failures to `400`, `401`, `403`, `504`, or `500`. Use `onContext` to set refreshed cookies.
+
+The typed client posts intents and merges headers:
+
+```ts
+import { createRawlyClient } from "raw_lib/rawly";
+
+const client = createRawlyClient<{
+  "User:me": { output: { id: string; email: string } };
+  "Orders:list": { output: Order[] };
+}>({
+  url: "/rawly",
+  headers: () => ({ authorization: `Bearer ${accessToken}` }),
+});
+
+const { results } = await client.query([
+  { kind: "read", target: "User:me" },
+  { kind: "read", target: "Orders:list" },
+]);
+```
+
+Rawly is not a database proxy: there is no generic `query` intent. Every target must be declared
+in code, and handlers decide which RawQL operations, fields, and authorization rules apply.
+
+See [`examples/rawly-express`](examples/rawly-express) for a runnable Express server.
+
 ## Examples
 
 [`examples`](examples) contains the same API — register, login, refresh, logout, `/me`, and a
-users list — built with Express, Fastify, and Hono. Each runs on the memory adapter with no
-external services:
+users list — built with Express, Fastify, and Hono, plus a Rawly intent API. Each runs on the
+memory adapter with no external services:
 
 ```bash
 cd examples/hono
@@ -337,16 +496,18 @@ the same.
 
 ## Status
 
-| Module                               | State       |
-| ------------------------------------ | ----------- |
-| Core engine + memory adapter         | Implemented |
-| Mongo adapter                        | Implemented |
-| RawVal                               | Implemented |
-| RawAuth                              | Implemented |
-| OTP + delivery providers             | Implemented |
-| Packaging, docs, examples, 2.1.0     | Implemented |
-| Agentic data layer (`raw_lib/agent`) | Implemented |
-| SQL/Redis adapters, RBAC, OAuth      | Post-2.1    |
+| Module                                | State       |
+| ------------------------------------- | ----------- |
+| Core engine + memory adapter          | Implemented |
+| Mongo adapter                         | Implemented |
+| SQLite adapter (`raw_lib/sqlite`)     | Implemented |
+| Postgres adapter (`raw_lib/postgres`) | Implemented |
+| RawVal                                | Implemented |
+| RawAuth                               | Implemented |
+| OTP + delivery providers              | Implemented |
+| Agentic data layer (`raw_lib/agent`)  | Implemented |
+| Intent layer (`raw_lib/rawly`)        | Implemented |
+| Redis adapter, RBAC, OAuth            | Post-2.2    |
 
 See [`docs/spec.md`](docs/spec.md) for the protocol and [`docs/adr`](docs/adr) for design decisions.
 
@@ -359,7 +520,8 @@ npm test
 npm run build
 ```
 
-Requires Node 18+ at runtime. The build and test toolchain requires Node 22.12+.
+Requires Node 18+ at runtime. The SQLite adapter requires Node 22.5+ for `node:sqlite`. The
+build and test toolchain requires Node 22.12+.
 
 ## License
 

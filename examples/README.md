@@ -30,6 +30,27 @@ data; the application code does not change.
 > The examples target `raw_lib@2`. Until the release is published, point `raw_lib` at the
 > repository (`"raw_lib": "file:../.."`) or run `npm link` from the project root.
 
+## Rawly
+
+[`rawly-express`](rawly-express) exposes a single `POST /rawly` endpoint that resolves intent
+batches through `raw_lib/rawly`. It shows registration, login, `User:me`, and listing/creating
+orders:
+
+```bash
+cd examples/rawly-express
+npm install
+npm run dev
+```
+
+```bash
+curl -X POST http://localhost:3000/rawly \
+  -H 'content-type: application/json' \
+  -d '{"intents":[{"kind":"write","target":"User:register","input":{"email":"ada@acme.com","password":"correct horse"}}]}'
+```
+
+Copy the returned `accessToken` and send it as `Authorization: Bearer <token>` with
+`{"intents":[{"kind":"read","target":"User:me"}]}`.
+
 ## Agent examples
 
 Three self-contained demos for `raw_lib/agent`:
