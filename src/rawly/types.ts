@@ -96,10 +96,7 @@ export type RawlyHandlerEntry<TInput = any, TOutput = any> =
   | RawlyHandler<TInput, TOutput>
   | RawlyHandlerDefinition<TInput, TOutput>;
 
-export type RawlyAuthorize = (
-  intent: Intent,
-  context: RawlyContext,
-) => boolean | Promise<boolean>;
+export type RawlyAuthorize = (intent: Intent, context: RawlyContext) => boolean | Promise<boolean>;
 
 export type RawlyConfig = {
   db: RawQl;

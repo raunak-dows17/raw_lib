@@ -37,7 +37,10 @@ export function applySort(
   return copy;
 }
 
-export function applySelect(row: Record<string, unknown>, select?: string[]): Record<string, unknown> {
+export function applySelect(
+  row: Record<string, unknown>,
+  select?: string[],
+): Record<string, unknown> {
   if (!select) return clone(row);
 
   const output: Record<string, unknown> = {};
@@ -131,4 +134,3 @@ export function compareForOrder(left: unknown, right: unknown): number {
 
   return Number.NaN;
 }
-

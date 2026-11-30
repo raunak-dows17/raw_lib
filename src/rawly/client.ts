@@ -1,4 +1,4 @@
-import { RawLibError } from "../core/errors";
+import { type ErrorCode, RawLibError } from "../core/errors";
 import type { Intent, RawlyRegistry, Snapshot } from "./types";
 
 export type RawlyFetch = (url: string, init?: RequestInit) => Promise<Response>;
@@ -6,7 +6,9 @@ export type RawlyFetch = (url: string, init?: RequestInit) => Promise<Response>;
 export type RawlyClientOptions = {
   url: string;
   fetch?: RawlyFetch;
-  headers?: Record<string, string> | (() => Record<string, string> | Promise<Record<string, string>>);
+  headers?:
+    | Record<string, string>
+    | (() => Record<string, string> | Promise<Record<string, string>>);
   credentials?: RequestCredentials;
   signal?: AbortSignal;
 };
@@ -44,9 +46,9 @@ export function createRawlyClient<R extends RawlyRegistry = RawlyRegistry>(
     for (const [name, value] of Object.entries(extra ?? {})) headers.set(name, value);
 
     const response = await doFetch(options.url, {
-      method: "POST",
       credentials: options.credentials ?? "include",
       ...init,
+      method: "POST",
       headers,
       body: JSON.stringify({ intents }),
       signal: init?.signal ?? options.signal,
@@ -60,9 +62,11 @@ export function createRawlyClient<R extends RawlyRegistry = RawlyRegistry>(
         details = undefined;
       }
 
+      const failure = details as { error?: { code?: ErrorCode; message?: string } } | undefined;
+
       throw new RawLibError(
-        "ADAPTER_ERROR",
-        `Rawly request failed with status ${response.status}`,
+        failure?.error?.code ?? "ADAPTER_ERROR",
+        failure?.error?.message ?? `Rawly request failed with status ${response.status}`,
         details,
       );
     }

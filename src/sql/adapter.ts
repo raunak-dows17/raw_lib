@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { RawLibError } from "../core/errors";
 import { applyPage, applySelect, applySort } from "../core/matching";
 import { runPipeline } from "../core/pipeline-runtime";
-import { RawLibError } from "../core/errors";
 import type { Adapter, AdapterResult } from "../core/types/adapter";
 import type { Capability } from "../core/types/capability";
 import type { NormalizedQuery } from "../core/types/normalized";
@@ -51,10 +51,7 @@ export abstract class SqlAdapter implements Adapter {
   }
 
   /** Run one statement and return its rows. */
-  protected abstract run(
-    sql: string,
-    params: unknown[],
-  ): Promise<Record<string, unknown>[]>;
+  protected abstract run(sql: string, params: unknown[]): Promise<Record<string, unknown>[]>;
 
   /** Prefix a collection with a schema, when the database has one. */
   protected tableName(collection: string): string {
@@ -218,9 +215,7 @@ export abstract class SqlAdapter implements Adapter {
     return {
       kind: "ack",
       matched: rows.length,
-      ...(rows[0]?.id === undefined || rows[0]?.id === null
-        ? {}
-        : { id: String(rows[0].id) }),
+      ...(rows[0]?.id === undefined || rows[0]?.id === null ? {} : { id: String(rows[0].id) }),
     };
   }
 
@@ -228,17 +223,12 @@ export abstract class SqlAdapter implements Adapter {
     const table = await this.table(query.entity.collection);
     const params = this.params();
     const where = compileWhere(query.where, this.dialect, params);
-    const rows = await this.run(
-      `DELETE FROM ${table} WHERE ${where} RETURNING id`,
-      params.values,
-    );
+    const rows = await this.run(`DELETE FROM ${table} WHERE ${where} RETURNING id`, params.values);
 
     return {
       kind: "ack",
       matched: rows.length,
-      ...(rows[0]?.id === undefined || rows[0]?.id === null
-        ? {}
-        : { id: String(rows[0].id) }),
+      ...(rows[0]?.id === undefined || rows[0]?.id === null ? {} : { id: String(rows[0].id) }),
     };
   }
 
@@ -263,18 +253,12 @@ export abstract class SqlAdapter implements Adapter {
   }
 }
 
-function preparePatch(
-  data: Record<string, unknown>,
-  idField: string,
-): Record<string, unknown> {
+function preparePatch(data: Record<string, unknown>, idField: string): Record<string, unknown> {
   const patch: Record<string, unknown> = {};
 
   for (const [key, value] of Object.entries(data)) {
     if (key === idField) continue;
-    if (
-      idField === "id" &&
-      (key === "_id" || key.startsWith("id.") || key.startsWith("_id."))
-    ) {
+    if (idField === "id" && (key === "_id" || key.startsWith("id.") || key.startsWith("_id."))) {
       continue;
     }
     if (value === undefined) continue;

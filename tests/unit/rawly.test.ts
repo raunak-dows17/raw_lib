@@ -1,7 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { createRawQl, MemoryAdapter, RawLibError } from "../../src/index";
-import { createRawly, createRawlyClient, HandlerRegistry, parseTarget, rawlyHandler } from "../../src/rawly";
 import type { RawlyContext } from "../../src/rawly";
+import {
+  createRawly,
+  createRawlyClient,
+  HandlerRegistry,
+  parseTarget,
+  rawlyHandler,
+} from "../../src/rawly";
 import { v } from "../../src/val";
 
 function makeDb() {
@@ -19,7 +25,11 @@ function makeDb() {
 
 describe("rawly registry", () => {
   it("parses resource:operation targets", () => {
-    expect(parseTarget("User:me")).toEqual({ target: "User:me", resource: "User", operation: "me" });
+    expect(parseTarget("User:me")).toEqual({
+      target: "User:me",
+      resource: "User",
+      operation: "me",
+    });
     expect(parseTarget("Orders.list:list")).toMatchObject({ resource: "Orders.list" });
   });
 
@@ -121,9 +131,7 @@ describe("rawly engine", () => {
     const good = await rawly.run([
       { kind: "write", target: "User:create", input: { name: "ada" } },
     ]);
-    const bad = await rawly.run([
-      { kind: "write", target: "User:create", input: { name: "a" } },
-    ]);
+    const bad = await rawly.run([{ kind: "write", target: "User:create", input: { name: "a" } }]);
 
     expect(good.results["User:create"]).toEqual({ ok: true, data: "ADA" });
     expect(bad.results["User:create"]).toMatchObject({
@@ -137,7 +145,7 @@ describe("rawly engine", () => {
     const rawly = createRawly({
       db: makeDb(),
       handlers: { "Admin:stats": handler },
-      authorize: (intent, context) => context.user?.roles?.includes("admin") ?? false,
+      authorize: (_intent, context) => context.user?.roles?.includes("admin") ?? false,
     });
 
     const anonymous = await rawly.context();
@@ -340,7 +348,7 @@ describe("rawly client", () => {
     expect(snapshot.results["User:me"]).toEqual({ ok: true, data: { id: "u1" } });
     expect(calls[0]?.url).toBe("/rawly");
     expect(calls[0]?.init.method).toBe("POST");
-    expect((calls[0]?.init.headers as Headers).get("authorization")).toBe("Bearer token");
+    expect(new Headers(calls[0]?.init.headers).get("authorization")).toBe("Bearer token");
     expect(calls[0]?.init.body).toBe(
       JSON.stringify({ intents: [{ kind: "read", target: "User:me" }] }),
     );
@@ -354,7 +362,7 @@ describe("rawly client", () => {
     });
 
     await expect(client.query([{ kind: "read", target: "User:me" }])).rejects.toMatchObject({
-      code: "ADAPTER_ERROR",
+      code: "UNAUTHORIZED",
     });
   });
 });

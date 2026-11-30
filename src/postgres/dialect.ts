@@ -1,11 +1,6 @@
 import { RawLibError } from "../core/errors";
 import type { Capability } from "../core/types/capability";
-import {
-  type CompareOp,
-  type SqlDialect,
-  type TextOp,
-  sqlCompare,
-} from "../sql/dialect";
+import { type CompareOp, type SqlDialect, sqlCompare, type TextOp } from "../sql/dialect";
 import type { SqlParams } from "../sql/params";
 
 const CAPABILITIES: Capability[] = [
@@ -103,7 +98,7 @@ export const postgresDialect: SqlDialect = {
     }
 
     if (typeof value === "string") {
-      return `(CASE WHEN ${type} = 'string' THEN ${text} ${operator} ${params.add(
+      return `(CASE WHEN ${type} = 'string' THEN ${text} COLLATE "C" ${operator} ${params.add(
         value,
       )} ELSE FALSE END)`;
     }

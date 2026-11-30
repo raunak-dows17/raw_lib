@@ -1,4 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
+import { valuesEqual } from "../core/utils";
 import { SqlAdapter, type SqlAdapterOptions } from "../sql/adapter";
 import { sqliteDialect } from "./dialect";
 
@@ -24,12 +25,20 @@ export class SqliteAdapter extends SqlAdapter {
       this.database = new DatabaseSync(options.filename ?? ":memory:");
       this.ownsDatabase = true;
     }
+
+    this.database.function("raw_lib_lower", (value) =>
+      typeof value === "string" ? value.toLowerCase() : value,
+    );
+    this.database.function("raw_lib_json_equal", (left, right) => {
+      try {
+        return valuesEqual(JSON.parse(String(left)), JSON.parse(String(right))) ? 1 : 0;
+      } catch {
+        return 0;
+      }
+    });
   }
 
-  protected async run(
-    sql: string,
-    params: unknown[],
-  ): Promise<Record<string, unknown>[]> {
+  protected async run(sql: string, params: unknown[]): Promise<Record<string, unknown>[]> {
     const statement = this.database.prepare(sql);
     const returnsRows = /^\s*select\b/i.test(sql) || /\breturning\b/i.test(sql);
 

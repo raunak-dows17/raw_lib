@@ -69,8 +69,9 @@ try {
     "npm",
     ["install", "--no-audit", "--no-fund", "--ignore-scripts", tarball, "mongodb@^7", "pg@^8"],
     {
-    cwd: directory,
-  });
+      cwd: directory,
+    },
+  );
 
   writeFileSync(
     join(directory, "esm.mjs"),

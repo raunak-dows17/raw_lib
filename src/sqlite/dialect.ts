@@ -1,11 +1,6 @@
-import type { Capability } from "../core/types/capability";
 import { RawLibError } from "../core/errors";
-import {
-  type CompareOp,
-  type SqlDialect,
-  type TextOp,
-  sqlCompare,
-} from "../sql/dialect";
+import type { Capability } from "../core/types/capability";
+import { type CompareOp, type SqlDialect, sqlCompare, type TextOp } from "../sql/dialect";
 import type { SqlParams } from "../sql/params";
 
 const CAPABILITIES: Capability[] = [
@@ -110,10 +105,10 @@ export const sqliteDialect: SqlDialect = {
       )} = ${params.add(value)})`;
     }
 
-    return `(${this.jsonType(field, params)} IN ('object', 'array') AND json(${this.jsonValue(
+    return `(${this.jsonType(field, params)} IN ('object', 'array') AND raw_lib_json_equal(${this.jsonValue(
       field,
       params,
-    )}) = json(${params.add(JSON.stringify(value))}))`;
+    )}, ${params.add(JSON.stringify(value))}) = 1)`;
   },
 
   compare(field: string, op: CompareOp, value: unknown, params: SqlParams): string {
@@ -161,10 +156,12 @@ export const sqliteDialect: SqlDialect = {
   },
 
   textMatch(field: string, op: TextOp, value: string, params: SqlParams): string {
-    return `(${this.jsonType(field, params)} = 'text' AND LOWER(${this.jsonValue(
+    // `raw_lib_lower` is a JS-backed SQL function registered by the adapter, so
+    // case folding matches the memory adapter for non-ASCII text too.
+    return `(${this.jsonType(field, params)} = 'text' AND raw_lib_lower(${this.jsonValue(
       field,
       params,
-    )}) LIKE LOWER(${params.add(likePattern(op, value))}) ESCAPE '\\')`;
+    )}) LIKE raw_lib_lower(${params.add(likePattern(op, value))}) ESCAPE '\\')`;
   },
 
   not(expression: string): string {
@@ -229,7 +226,7 @@ function candidate(
     return `(${typeExpression} = 'text' AND ${valueExpression} = ${params.add(value)})`;
   }
 
-  return `(${typeExpression} IN ('object', 'array') AND json(${valueExpression}) = json(${params.add(
+  return `(${typeExpression} IN ('object', 'array') AND raw_lib_json_equal(${valueExpression}, ${params.add(
     JSON.stringify(value),
-  )}))`;
+  )}) = 1)`;
 }

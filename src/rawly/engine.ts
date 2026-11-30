@@ -1,7 +1,16 @@
 import { RawLibError, toRawLibError } from "../core/errors";
-import type { RawlyHandlerEntry, Intent, IntentKind, IntentResult, RawlyConfig, RawlyContext, RawlyContextInput, Snapshot } from "./types";
 import { deviceFromRequest } from "./context";
 import { HandlerRegistry, parseTarget } from "./registry";
+import type {
+  Intent,
+  IntentKind,
+  IntentResult,
+  RawlyConfig,
+  RawlyContext,
+  RawlyContextInput,
+  RawlyHandlerEntry,
+  Snapshot,
+} from "./types";
 
 const KINDS = new Set<IntentKind>(["read", "write", "action", "stream"]);
 
@@ -200,9 +209,7 @@ export class Rawly {
       const intentContext: RawlyContext = { ...context, signal: controller.signal };
 
       try {
-        const invocation = Promise.resolve().then(() =>
-          definition.handler(intentContext, input),
-        );
+        const invocation = Promise.resolve().then(() => definition.handler(intentContext, input));
         const data = await this.withTimeout(invocation, intent, controller);
         return { ok: true, data };
       } finally {
@@ -268,7 +275,8 @@ function assignKeys(intents: Intent[]): string[] {
       return;
     }
 
-    const base = typeof intent.target === "string" && intent.target ? intent.target : `intent#${index}`;
+    const base =
+      typeof intent.target === "string" && intent.target ? intent.target : `intent#${index}`;
     let key = base;
     if (used.has(key)) key = `${base}#${index}`;
     while (used.has(key)) key = `${key}#${index}`;

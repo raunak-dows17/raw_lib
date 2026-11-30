@@ -1,9 +1,5 @@
 import { RawLibError } from "../core/errors";
-import type {
-  RawlyHandlerDefinition,
-  RawlyHandlerEntry,
-  RawlyHandler,
-} from "./types";
+import type { RawlyHandler, RawlyHandlerDefinition, RawlyHandlerEntry } from "./types";
 
 export type ParsedTarget = {
   target: string;
@@ -63,7 +59,10 @@ export class HandlerRegistry {
     parseTarget(target);
 
     if (this.handlers.has(target)) {
-      throw new RawLibError("VALIDATION_FAILED", `A handler is already registered for \`${target}\``);
+      throw new RawLibError(
+        "VALIDATION_FAILED",
+        `A handler is already registered for \`${target}\``,
+      );
     }
 
     this.handlers.set(target, normalizeHandler(entry));

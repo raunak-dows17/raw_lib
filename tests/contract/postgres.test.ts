@@ -142,6 +142,93 @@ describe("postgres adapter specifics", () => {
     });
 
     expect(result.ok && result.data.map((user) => user.id)).toEqual(["a"]);
+
+    const lower = await db.execute<User[]>({
+      op: "list",
+      entity: "users",
+      where: { name: { contains: "élodie" } },
+    });
+    expect(lower.ok && lower.data.map((user) => user.id)).toEqual(["a"]);
+    await close();
+  });
+
+  it("matches missing fields with negation like the memory adapter", async () => {
+    const { db, close } = makeHarness();
+    await db.execute({
+      op: "create",
+      entity: "users",
+      data: [
+        { id: "a", name: "Ada", role: "admin" },
+        { id: "b", name: "Grace" },
+      ],
+    });
+
+    const ne = await db.execute<User[]>({
+      op: "list",
+      entity: "users",
+      where: { role: { ne: "admin" } },
+    });
+    const nin = await db.execute<User[]>({
+      op: "list",
+      entity: "users",
+      where: { role: { nin: ["admin"] } },
+    });
+    const scalarIn = await db.execute<User[]>({
+      op: "list",
+      entity: "users",
+      where: { role: { in: ["admin"] } },
+    });
+
+    expect(ne.ok && ne.data.map((user) => user.id)).toEqual(["b"]);
+    expect(nin.ok && nin.data.map((user) => user.id)).toEqual(["b"]);
+    expect(scalarIn.ok && scalarIn.data.map((user) => user.id)).toEqual(["a"]);
+    await close();
+  });
+
+  it("compares object values structurally", async () => {
+    const { db, close } = makeHarness();
+    await db.execute({
+      op: "create",
+      entity: "users",
+      data: [
+        { id: "a", name: "Ada", profile: { city: "London", active: true } },
+        { id: "b", name: "Grace", profile: { active: true, city: "London" } },
+        { id: "c", name: "Linus", profile: { city: "Helsinki" } },
+      ],
+    });
+
+    const result = await db.execute<User[]>({
+      op: "list",
+      entity: "users",
+      where: { profile: { city: "London", active: true } },
+    });
+
+    expect(result.ok && result.data.map((user) => user.id).sort()).toEqual(["a", "b"]);
+    await close();
+  });
+
+  it("merges updates shallowly", async () => {
+    const { db, close } = makeHarness();
+    await db.execute({
+      op: "create",
+      entity: "users",
+      data: { id: "a", name: "Ada", profile: { city: "London", active: true } },
+    });
+
+    await db.execute({
+      op: "update",
+      entity: "users",
+      where: { id: "a" },
+      data: { profile: { city: "Paris" } },
+    });
+
+    const found = await db.execute<{ id: string; profile: { city: string; active?: boolean } }>({
+      op: "get",
+      entity: "users",
+      where: { id: "a" },
+    });
+
+    expect(found.ok && found.data?.profile).toEqual({ city: "Paris" });
     await close();
   });
 

@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { RawLibError } from "../errors";
+import { applyPage, applySelect, applySort, matches } from "../matching";
+import { runPipeline } from "../pipeline-runtime";
 import type { Adapter, AdapterResult } from "../types/adapter";
 import type { Capability } from "../types/capability";
 import type { NormalizedQuery } from "../types/normalized";
 import { clone, isPlainObject } from "../utils";
-import { applyPage, applySelect, applySort, matches } from "../matching";
-import { runPipeline } from "../pipeline-runtime";
 
 export type MemorySeed = Record<string, Record<string, unknown>[]>;
 
@@ -34,7 +34,6 @@ const CAPABILITIES: Capability[] = [
   "pipeline.count",
   "atomic.update",
 ];
-
 
 export class MemoryAdapter implements Adapter {
   readonly name = "memory";
@@ -203,12 +202,9 @@ export class MemoryAdapter implements Adapter {
   }
 
   private async aggregate<T>(query: NormalizedQuery): Promise<AdapterResult<T>> {
-    const rows = await runPipeline(
-      this.rows(query.entity.name),
-      query.pipeline ?? [],
-      (name) => this.rows(name),
+    const rows = await runPipeline(this.rows(query.entity.name), query.pipeline ?? [], (name) =>
+      this.rows(name),
     );
     return { kind: "items", items: rows as T[] };
   }
 }
-

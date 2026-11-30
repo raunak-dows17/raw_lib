@@ -1,7 +1,7 @@
+import { applySort, compareForOrder, matches } from "./matching";
 import type { NormalizedPipelineStep } from "./types/normalized";
 import type { Agg, GroupSpec, UnwindSpec } from "./types/query";
 import { clone, deletePath, getPath, setPath, valuesEqual } from "./utils";
-import { applySort, compareForOrder, matches } from "./matching";
 
 export type RowSource = (
   collection: string,

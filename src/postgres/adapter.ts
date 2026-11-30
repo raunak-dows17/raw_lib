@@ -51,10 +51,7 @@ export class PostgresAdapter extends SqlAdapter {
     return this.schema ? `${this.schema}.${collection}` : collection;
   }
 
-  protected async run(
-    sql: string,
-    params: unknown[],
-  ): Promise<Record<string, unknown>[]> {
+  protected async run(sql: string, params: unknown[]): Promise<Record<string, unknown>[]> {
     const result = await this.pool.query(sql, params);
     return result.rows as Record<string, unknown>[];
   }
