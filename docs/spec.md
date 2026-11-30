@@ -151,7 +151,7 @@ type Result<T> =
 ## 8. Error codes
 
 `VALIDATION_FAILED`, `NOT_FOUND`, `CONFLICT`, `UNAUTHORIZED`, `FORBIDDEN`, `RATE_LIMITED`,
-`UNSUPPORTED_CAPABILITY`, `ADAPTER_ERROR`, `TIMEOUT`, `INTERNAL_ERROR`, plus auth codes:
+`UNSUPPORTED_CAPABILITY`, `UNKNOWN_INTENT`, `ADAPTER_ERROR`, `TIMEOUT`, `INTERNAL_ERROR`, plus auth codes:
 `INVALID_CREDENTIALS`, `TOKEN_EXPIRED`, `TOKEN_INVALID`, `SESSION_REVOKED`,
 `FINGERPRINT_MISMATCH`, `OTP_EXPIRED`, `OTP_INVALID`, `OTP_ATTEMPTS_EXCEEDED`,
 `OTP_ALREADY_USED`.
@@ -212,7 +212,41 @@ The Mongo adapter (`raw_lib/mongo`) uses the native `mongodb` driver and connect
 - **Capabilities** include all filter, sort, select, offset-pagination, pipeline, and
   atomic-update features implemented by the adapter.
 
-## 13. RawVal semantics
+## 13. SQL adapter semantics
+
+SQLite (`raw_lib/sqlite`) and Postgres (`raw_lib/postgres`) implement the same adapter
+interface as the memory and Mongo adapters. Each row is stored as `id` plus a document column:
+
+| Database | Table shape                               | Driver        |
+| -------- | ----------------------------------------- | ------------- |
+| SQLite   | `id TEXT PRIMARY KEY, doc TEXT NOT NULL`  | `node:sqlite` |
+| Postgres | `id TEXT PRIMARY KEY, doc JSONB NOT NULL` | `pg`          |
+
+- **Entity mapping.** `entity.collection` is the table name. Postgres may prefix it with a
+  configured schema. Tables are created lazily on first use with `CREATE TABLE IF NOT EXISTS`;
+  set `autoCreate: false` when migrations own the schema. Postgres also creates a GIN index on
+  the document column.
+- **IDs.** With the default `idField: "id"`, the id column mirrors the document id and missing
+  ids are generated with `crypto.randomUUID()`. Custom id fields are stored in the document and
+  mirrored into the id column. Duplicate ids surface as `CONFLICT`.
+- **Filters** are compiled to SQL and pushed down. Comparisons are type-guarded so that a number
+  never matches a numeric-looking string and a boolean never matches `0`/`1`. `eq: null` matches
+  only an explicit JSON `null`; `exists: false` matches a missing path. Text matching is
+  case-insensitive with `%`, `_`, and `\` escaped.
+- **Array filters** (`in` / `nin`) match either membership in an array value or a scalar value,
+  matching the memory adapter's semantics.
+- **Sorting, selection, pagination, and pipelines** run through the shared runtime used by the
+  memory adapter rather than being reimplemented per dialect. This keeps null ordering,
+  projection, and every pipeline stage identical across adapters.
+- **Updates** are shallow merges (`doc || patch` on Postgres, chained `json_set` on SQLite).
+  The id field is never changed.
+- **Capabilities** match the memory adapter: all filters, sort, select, offset pagination,
+  pipeline stages, and atomic update.
+
+SQLite uses Node's built-in `node:sqlite` module and therefore requires Node 22.5+. Postgres
+requires the optional `pg` peer dependency.
+
+## 14. RawVal semantics
 
 `raw_lib/val` accepts any Standard Schema v1 implementation and ships a zero-dependency
 builder (`v.string`, `v.number`, `v.object`, `v.array`, `v.record`, `v.union`, `v.date`,
@@ -231,7 +265,7 @@ builder (`v.string`, `v.number`, `v.object`, `v.array`, `v.record`, `v.union`, `
 - `v` schemas expose `~standard.validate`, so they compose with zod, valibot, and arktype
   schemas inside the same configuration.
 
-## 14. RawAuth semantics
+## 15. RawAuth semantics
 
 `raw_lib/auth` implements password authentication and device-bound sessions over RawQL.
 
@@ -264,7 +298,7 @@ builder (`v.string`, `v.number`, `v.object`, `v.array`, `v.record`, `v.union`, `
   does not create database unique indexes; add them on identifier columns to enforce
   registration uniqueness under concurrency.
 
-## 15. OTP login semantics
+## 16. OTP login semantics
 
 - **Configuration.** `otp: { length?, ttl?, maxAttempts?, provider?, rateLimit? }`. Codes are
   4–10 digits (default 6), live for 5 minutes by default, and lock after 5 failed attempts.
@@ -290,7 +324,7 @@ builder (`v.string`, `v.number`, `v.object`, `v.array`, `v.record`, `v.union`, `
   Attempt increments are read-modify-write rather than an atomic counter. Expired OTP records
   are not garbage-collected automatically.
 
-## 16. Agent semantics (`raw_lib/agent`)
+## 17. Agent semantics (`raw_lib/agent`)
 
 `raw_lib/agent` is an optional, zero-dependency layer over RawQL. A model produces a typed
 `Query`; deterministic code validates, guards, executes, and audits it. The model never receives
@@ -386,3 +420,71 @@ sort object/array shapes, `$and`/`$or` order, and default page limits. Result ca
 There is no streaming API, LLM-as-judge faithfulness metric, hosted key, or automatic schema
 discovery beyond configured fields and a one-row sample. Tool-call budgets are per run, not per
 actor. Audit retention and rotation are the application's responsibility.
+
+## 18. Rawly intent protocol (`raw_lib/rawly`)
+
+Rawly is a declarative request layer above RawQL. A client sends intents; the server maps each
+target to a handler registered in code. There is intentionally no generic "run this query"
+intent, so Rawly never becomes an arbitrary database proxy.
+
+### Intent
+
+```ts
+type Intent = {
+  kind: "read" | "write" | "action" | "stream";
+  target: string; // `Resource:operation`, e.g. `User:me`
+  input?: unknown;
+  key?: string; // snapshot key; defaults to the target
+  dependsOn?: string[]; // reserved for a future scheduler
+};
+```
+
+Targets must match `Resource:operation`. Unknown targets fail with `UNKNOWN_INTENT`. A handler
+may declare a required `kind`, a Standard Schema `input`, and a description.
+
+### Execution
+
+1. Validate the batch size (`maxBatch`, default 32) and assign unique result keys.
+2. Deduplicate intents with the same `kind`, `target`, and structurally equal `input`; duplicates
+   share one handler execution.
+3. For each unique intent: validate the kind, resolve the handler, validate input, run
+   `authorize`, then invoke the handler with an abortable context.
+4. Isolate failures. One failed intent never fails the snapshot.
+
+Each intent has its own timeout (default 10 seconds) and an `AbortSignal`. The context exposes
+`db`, `auth`, `agent`, `user`, `session`, optional refreshed `tokens`, the raw `request`,
+`services`, and `signal`.
+
+### Snapshot
+
+```ts
+type Snapshot = {
+  results: Record<string, { ok: true; data: unknown } | { ok: false; error: RawLibErrorShape }>;
+  meta: { tookMs: number; executed: number; deduped: number };
+};
+```
+
+### Context resolution
+
+`rawly.context({ accessToken, refreshToken, device, request, required })` verifies an access
+token through RawAuth and, when it is missing or invalid, exchanges a refresh token. With
+`required: true`, an unresolved session throws `UNAUTHORIZED`. Refreshed tokens are returned as
+`context.tokens` so the transport can set new cookies.
+
+### HTTP transport
+
+`rawlyHandler({ rawly, required?, accessCookie?, refreshCookie?, onContext? })` accepts
+`POST { intents: Intent[] }` and returns a snapshot. It reads the access token from
+`Authorization: Bearer`, the `rawly_at` cookie, or a custom resolver, and the refresh token from
+the `rawly_rt` cookie or a custom resolver.
+
+| Condition                               | Status          |
+| --------------------------------------- | --------------- |
+| Non-POST request                        | 405             |
+| Invalid JSON or missing `intents` array | 400             |
+| `required` and no session               | 401             |
+| Other thrown `RawLibError` by code      | 400/403/504/500 |
+
+Intent-level failures stay inside a `200` snapshot. The client helper
+`createRawlyClient({ url, headers?, fetch? })` posts intents and returns the typed snapshot;
+non-2xx responses throw a `RawLibError`.

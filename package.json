@@ -1,6 +1,6 @@
 {
   "name": "raw_lib",
-  "version": "2.1.1.0",
+  "version": "2.2.2",
   "description": "Modular, adapter-driven query, validation and authentication toolkit for Node.js",
   "license": "MIT",
   "author": "Raunak Pandey",
@@ -42,7 +42,22 @@
       "import": "./dist/agent/index.js",
       "require": "./dist/agent/index.cjs"
     },
-    "./package.json": "./package.json"
+    "./package.json": "./package.json",
+    "./postgres": {
+      "types": "./dist/postgres/index.d.ts",
+      "import": "./dist/postgres/index.js",
+      "require": "./dist/postgres/index.cjs"
+    },
+    "./sqlite": {
+      "types": "./dist/sqlite/index.d.ts",
+      "import": "./dist/sqlite/index.js",
+      "require": "./dist/sqlite/index.cjs"
+    },
+    "./rawly": {
+      "types": "./dist/rawly/index.d.ts",
+      "import": "./dist/rawly/index.js",
+      "require": "./dist/rawly/index.cjs"
+    }
   },
   "files": [
     "dist",
@@ -70,19 +85,26 @@
     "release:next": "npm publish --tag next --access public --provenance"
   },
   "peerDependencies": {
-    "mongodb": ">=6"
+    "mongodb": ">=6",
+    "pg": ">=8"
   },
   "peerDependenciesMeta": {
     "mongodb": {
+      "optional": true
+    },
+    "pg": {
       "optional": true
     }
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.8",
+    "@electric-sql/pglite": "^0.6.1",
     "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
     "@vitest/coverage-v8": "^5.1.1",
     "mongodb": "^7.9.1",
     "mongodb-memory-server": "^11.4.0",
+    "pg": "^8.23.1",
     "tsup": "^9.0.0",
     "typescript": "^6.0.3",
     "valibot": "^1.5.0",

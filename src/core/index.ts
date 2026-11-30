@@ -8,6 +8,8 @@ export * from "./engine/engine";
 export * from "./engine/entity-client";
 export * from "./engine/result";
 export * from "./errors";
+export * from "./matching";
+export * from "./pipeline-runtime";
 export * from "./types/adapter";
 export * from "./types/capability";
 export * from "./types/entity";
