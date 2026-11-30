@@ -1,6 +1,6 @@
 {
   "name": "raw_lib",
-  "version": "2.2.0",
+  "version": "2.2.2",
   "description": "Modular, adapter-driven query, validation and authentication toolkit for Node.js",
   "license": "MIT",
   "author": "Raunak Pandey",
