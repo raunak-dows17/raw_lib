@@ -2,6 +2,7 @@ name: Publish
 
 on:
   push:
+    branches: [v2]
     tags: ["v*"]
 
 jobs:
@@ -17,6 +18,23 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org/
           cache: npm
+      - name: Check whether package version is already published
+        id: npm-version
+        run: |
+          package_spec="$(node -e 'const p = require("./package.json"); console.log(`${p.name}@${p.version}`)')"
+          if output="$(npm view "$package_spec" version 2>&1)"; then
+            echo "$package_spec is already published; skipping publish."
+            echo "published=true" >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [[ "$output" == *E404* ]]; then
+              echo "$package_spec is not published yet."
+              echo "published=false" >> "$GITHUB_OUTPUT"
+            else
+              printf '%s\n' "$output" >&2
+              exit "$status"
+            fi
+          fi
       - run: npm ci
       - run: npm run lint
       - run: npm run typecheck
@@ -24,5 +42,6 @@ jobs:
       - run: npm run build
       - run: npm run smoke
       - run: npm publish --provenance --access public
+        if: steps.npm-version.outputs.published == 'false'
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

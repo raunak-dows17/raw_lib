@@ -520,6 +520,13 @@ npm test
 npm run build
 ```
 
+The Postgres contract tests use PGlite by default. To run them against a real server as well, set a
+connection string; the suite creates and drops its own schema:
+
+```bash
+TEST_POSTGRES_URL=postgres://postgres:postgres@127.0.0.1:5432/postgres npm test
+```
+
 Requires Node 18+ at runtime. The SQLite adapter requires Node 22.5+ for `node:sqlite`. The
 build and test toolchain requires Node 22.12+.
 
