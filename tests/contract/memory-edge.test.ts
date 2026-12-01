@@ -25,6 +25,10 @@ describe("errors", () => {
   it("detects RawLibError instances", () => {
     expect(isRawLibError(new RawLibError("TIMEOUT", "slow"))).toBe(true);
     expect(isRawLibError(new Error("slow"))).toBe(false);
+    // Errors crossing bundle entry points keep their code.
+    const foreign = Object.assign(new Error("slow"), { name: "RawLibError", code: "TIMEOUT" });
+    expect(isRawLibError(foreign)).toBe(true);
+    expect(toRawLibError(foreign).code).toBe("TIMEOUT");
   });
 
   it("wraps unknown failures", () => {

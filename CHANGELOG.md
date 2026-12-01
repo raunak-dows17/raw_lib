@@ -3,6 +3,15 @@
 All notable changes to `raw_lib`. The format follows [Keep a Changelog](https://keepachangelog.com/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [2.2.3] - 2026-12-01
+
+### Fixed
+
+- `isRawLibError` now recognizes `RawLibError` values created by another bundled entry point.
+  Previously an error thrown from the main export failed `instanceof` inside `raw_lib/rawly`,
+  so handlers collapsed domain errors such as `FORBIDDEN` and `NOT_FOUND` to
+  `INTERNAL_ERROR`. A regression test covers the cross-bundle case.
+
 ## [2.2.0] - 2026-11-30
 
 Adds SQL adapters with the same RawQL language and `raw_lib/rawly`, an intent-based
