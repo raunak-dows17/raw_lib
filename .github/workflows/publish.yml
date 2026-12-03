@@ -5,6 +5,10 @@ on:
     branches: [v2]
     tags: ["v*"]
 
+concurrency:
+  group: npm-publish-raw-lib
+  cancel-in-progress: false
+
 jobs:
   publish:
     runs-on: ubuntu-latest
