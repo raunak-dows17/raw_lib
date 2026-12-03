@@ -90,6 +90,14 @@ export class MongoAdapter implements Adapter {
   }
 
   async execute<T>(query: NormalizedQuery): Promise<AdapterResult<T>> {
+    try {
+      return await this.run<T>(query);
+    } catch (error) {
+      throw translateMongoError(error);
+    }
+  }
+
+  private async run<T>(query: NormalizedQuery): Promise<AdapterResult<T>> {
     const db = await this.ensureDb();
     const collection = db.collection(query.entity.collection);
     const idField = query.entity.idField;
@@ -172,7 +180,8 @@ export class MongoAdapter implements Adapter {
         const patch = preparePatch(query.data, idField);
 
         if (Object.keys(patch).length === 0) {
-          return { kind: "ack", matched: 1, id: extractId(first, idField) };
+          const matched = await collection.countDocuments(filter);
+          return { kind: "ack", matched, id: extractId(first, idField) };
         }
 
         const result = await collection.updateMany(filter, { $set: patch });
@@ -240,6 +249,24 @@ export class MongoAdapter implements Adapter {
 
 export function mongo(options: MongoAdapterOptions): MongoAdapter {
   return new MongoAdapter(options);
+}
+
+function translateMongoError(error: unknown): Error {
+  if (
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    (error as { code?: unknown }).code === 11000
+  ) {
+    return new RawLibError(
+      "CONFLICT",
+      error instanceof Error ? error.message : "A row with this id already exists",
+      undefined,
+      { cause: error },
+    );
+  }
+
+  return toRawLibError(error, "ADAPTER_ERROR");
 }
 
 function parseDbName(uri?: string): string | undefined {

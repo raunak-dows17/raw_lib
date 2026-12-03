@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { createAuth } from "../../src/auth";
 import { createRawQl, MemoryAdapter, RawLibError } from "../../src/index";
 import type { RawlyContext } from "../../src/rawly";
 import {
@@ -209,6 +210,21 @@ describe("rawly engine", () => {
     ).rejects.toThrow(/at most 1 intents/);
   });
 
+  it("rejects reserved prototype keys", async () => {
+    const rawly = createRawly({
+      db: makeDb(),
+      handlers: { "User:read": () => true },
+    });
+
+    for (const key of ["__proto__", "constructor", "prototype"]) {
+      await expect(rawly.run([{ kind: "read", target: "User:read", key }])).rejects.toThrow(
+        /reserved key/,
+      );
+    }
+
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
   it("times out a slow handler and aborts its signal", async () => {
     let aborted = false;
     const rawly = createRawly({
@@ -309,6 +325,134 @@ describe("rawly http handler", () => {
       }),
     );
     expect(shape.status).toBe(400);
+  });
+
+  it("enforces a body size limit", async () => {
+    const handler = rawlyHandler({ rawly, maxBodyBytes: 16 });
+    const response = await handler(
+      new Request("http://localhost/rawly", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ intents: [{ kind: "read", target: "User:count" }] }),
+      }),
+    );
+
+    expect(response.status).toBe(413);
+    const body = (await response.json()) as { error: { code: string } };
+    expect(body.error.code).toBe("VALIDATION_FAILED");
+  });
+
+  it("handles CORS preflights and rejects unknown origins", async () => {
+    const handler = rawlyHandler({
+      rawly,
+      cors: {
+        origins: ["https://app.test"],
+        methods: ["POST"],
+        headers: ["content-type"],
+        credentials: true,
+        maxAge: 600,
+      },
+    });
+
+    const preflight = await handler(
+      new Request("http://localhost/rawly", {
+        method: "OPTIONS",
+        headers: {
+          origin: "https://app.test",
+          "access-control-request-method": "POST",
+        },
+      }),
+    );
+
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get("access-control-allow-origin")).toBe("https://app.test");
+    expect(preflight.headers.get("access-control-allow-credentials")).toBe("true");
+    expect(preflight.headers.get("access-control-allow-methods")).toBe("POST");
+    expect(preflight.headers.get("access-control-max-age")).toBe("600");
+
+    const denied = await handler(
+      new Request("http://localhost/rawly", {
+        method: "POST",
+        headers: { origin: "https://evil.test", "content-type": "application/json" },
+        body: JSON.stringify({ intents: [{ kind: "read", target: "User:count" }] }),
+      }),
+    );
+    expect(denied.status).toBe(403);
+
+    expect(() => rawlyHandler({ rawly, cors: { origins: "*", credentials: true } })).toThrow(
+      /credentials/,
+    );
+  });
+
+  it("persists rotated refresh tokens as cookies", async () => {
+    const db = createRawQl({ adapter: new MemoryAdapter() });
+    const auth = createAuth({ db, secret: "0123456789abcdef" });
+    const registered = await auth.register({ email: "a@b.co", password: "password123" });
+    expect(registered.ok).toBe(true);
+    if (!registered.ok) return;
+
+    const authedRawly = createRawly({
+      db,
+      auth,
+      handlers: { "User:me": ({ user }) => user ?? null },
+    });
+    const handler = rawlyHandler({ rawly: authedRawly, required: true });
+
+    const send = (cookie: string) =>
+      handler(
+        new Request("http://localhost/rawly", {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie },
+          body: JSON.stringify({ intents: [{ kind: "read", target: "User:me" }] }),
+        }),
+      );
+
+    const first = await send(`rawly_rt=${registered.data.refreshToken}`);
+    expect(first.status).toBe(200);
+
+    const setCookies = first.headers.getSetCookie();
+    const refreshCookie = setCookies.find((cookie) => cookie.startsWith("rawly_rt="));
+    expect(refreshCookie).toBeTruthy();
+    expect(refreshCookie).toMatch(/HttpOnly/);
+
+    const second = await send((refreshCookie as string).split(";")[0] as string);
+    expect(second.status).toBe(200);
+
+    const body = (await second.json()) as {
+      results: Record<string, { ok: boolean; data?: { email?: string } }>;
+    };
+    expect(body.results["User:me"]).toMatchObject({
+      ok: true,
+      data: { email: "a@b.co" },
+    });
+  });
+
+  it("can map intent failures to HTTP statuses", async () => {
+    const failing = createRawly({
+      db: makeDb(),
+      handlers: {
+        "User:missing": () => {
+          throw new RawLibError("NOT_FOUND", "gone");
+        },
+        "User:conflict": () => {
+          throw new RawLibError("CONFLICT", "duplicate");
+        },
+      },
+    });
+
+    const request = (target: string) =>
+      new Request("http://localhost/rawly", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ intents: [{ kind: "read", target }] }),
+      });
+
+    const batch = rawlyHandler({ rawly: failing });
+    expect((await batch(request("User:missing"))).status).toBe(200);
+
+    const mapped = rawlyHandler({ rawly: failing, failOnIntentError: true });
+    expect((await mapped(request("User:missing"))).status).toBe(404);
+    expect((await mapped(request("User:conflict"))).status).toBe(409);
   });
 
   it("maps auth failures to 401", async () => {

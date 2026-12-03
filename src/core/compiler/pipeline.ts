@@ -5,7 +5,7 @@ import type {
   NormalizedSort,
 } from "../types/normalized";
 import type { GroupSpec, PipelineStep, Sort, UnwindSpec } from "../types/query";
-import { isPlainObject } from "../utils";
+import { assertSafePath, isPlainObject, isUnsafeKey } from "../utils";
 import { compileSort } from "./sort";
 import { compileWhere } from "./where";
 
@@ -60,12 +60,16 @@ function compileStep(step: PipelineStep): NormalizedPipelineStep {
       return { $lookup: validateLookup(value) };
     case "$unwind":
       return { $unwind: validateUnwind(value) };
-    case "$addFields":
-      return { $addFields: validateRecord(value, "$addFields") };
+    case "$addFields": {
+      const fields = validateRecord(value, "$addFields");
+      for (const key of Object.keys(fields)) assertSafePath(key);
+      return { $addFields: fields };
+    }
     case "$count": {
       if (typeof value !== "string" || value.length === 0) {
         throw new RawLibError("VALIDATION_FAILED", "`$count` requires a non-empty string");
       }
+      assertSafePath(value);
       return { $count: value };
     }
     default:
@@ -81,6 +85,7 @@ function validateGroup(value: unknown): GroupSpec {
     if (by.length === 0) {
       throw new RawLibError("VALIDATION_FAILED", "`$group.by` must be a non-empty string");
     }
+    assertSafePath(by);
   } else if (isPlainObject(by)) {
     for (const [key, field] of Object.entries(by)) {
       if (typeof field !== "string" || field.length === 0) {
@@ -89,6 +94,10 @@ function validateGroup(value: unknown): GroupSpec {
           `\`$group.by.${key}\` must be a non-empty string`,
         );
       }
+      if (isUnsafeKey(key)) {
+        throw new RawLibError("VALIDATION_FAILED", `Unsafe \`$group.by\` key: \`${key}\``);
+      }
+      assertSafePath(field);
     }
   } else {
     throw new RawLibError("VALIDATION_FAILED", "`$group.by` must be a string or an object");
@@ -99,6 +108,9 @@ function validateGroup(value: unknown): GroupSpec {
       throw new RawLibError("VALIDATION_FAILED", "`$group.fields` must be an object");
     }
     for (const [name, spec] of Object.entries(group.fields)) {
+      if (isUnsafeKey(name)) {
+        throw new RawLibError("VALIDATION_FAILED", `Unsafe \`$group.fields\` key: \`${name}\``);
+      }
       if (!isPlainObject(spec)) {
         throw new RawLibError("VALIDATION_FAILED", `\`$group.fields.${name}\` must be an object`);
       }
@@ -109,11 +121,14 @@ function validateGroup(value: unknown): GroupSpec {
           `Unsupported group operator for \`${name}\`: ${String(op)}`,
         );
       }
-      if (op !== "count" && (typeof spec.field !== "string" || spec.field.length === 0)) {
-        throw new RawLibError(
-          "VALIDATION_FAILED",
-          `\`$group.fields.${name}\` requires a field for \`${op}\``,
-        );
+      if (op !== "count") {
+        if (typeof spec.field !== "string" || spec.field.length === 0) {
+          throw new RawLibError(
+            "VALIDATION_FAILED",
+            `\`$group.fields.${name}\` requires a field for \`${op}\``,
+          );
+        }
+        assertSafePath(spec.field);
       }
     }
   }
@@ -129,6 +144,10 @@ function validateLookup(value: unknown): NormalizedLookupSpec {
       throw new RawLibError("VALIDATION_FAILED", `\`$lookup.${key}\` must be a non-empty string`);
     }
   }
+
+  assertSafePath(lookup.localField as string);
+  assertSafePath(lookup.foreignField as string);
+  assertSafePath(lookup.as as string);
 
   const normalized: NormalizedLookupSpec = {
     from: lookup.from as string,
@@ -150,6 +169,7 @@ function validateUnwind(value: unknown): UnwindSpec {
     if (value.length === 0) {
       throw new RawLibError("VALIDATION_FAILED", "`$unwind` requires a non-empty path");
     }
+    assertSafePath(value);
     return value;
   }
 
@@ -160,6 +180,7 @@ function validateUnwind(value: unknown): UnwindSpec {
   if (typeof value.path !== "string" || value.path.length === 0) {
     throw new RawLibError("VALIDATION_FAILED", "`$unwind.path` must be a non-empty string");
   }
+  assertSafePath(value.path);
 
   if (
     value.preserveNullAndEmptyArrays !== undefined &&
@@ -187,6 +208,7 @@ function validateProject(value: unknown): Record<string, 0 | 1> {
     if (flag !== 0 && flag !== 1) {
       throw new RawLibError("VALIDATION_FAILED", `\`$project.${key}\` must be 0 or 1`);
     }
+    assertSafePath(key);
     normalized[key] = flag;
   }
 

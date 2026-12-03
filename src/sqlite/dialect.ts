@@ -36,8 +36,10 @@ export const sqliteDialect: SqlDialect = {
       .join(".");
   },
 
-  placeholder(): string {
-    return "?";
+  placeholder(index: number): string {
+    // Numbered placeholders let a generated expression (such as a JSON path)
+    // appear more than once without binding its value twice.
+    return `?${index}`;
   },
 
   normalize(value: unknown): unknown {
@@ -81,34 +83,25 @@ export const sqliteDialect: SqlDialect = {
   },
 
   equals(field: string, value: unknown, params: SqlParams): string {
-    if (value === undefined) return `${this.jsonType(field, params)} IS NULL`;
-    if (value === null) return `${this.jsonType(field, params)} = 'null'`;
+    const type = this.jsonType(field, params);
+    if (value === undefined) return `${type} IS NULL`;
+    if (value === null) return `${type} = 'null'`;
 
-    if (typeof value === "boolean") {
-      return `(${this.jsonType(field, params)} IN ('true', 'false') AND ${this.jsonValue(
-        field,
-        params,
-      )} = ${params.add(value ? 1 : 0)})`;
+    const json = this.jsonValue(field, params);
+
+    if (Array.isArray(value)) {
+      return `(${type} = 'array' AND raw_lib_json_equal(${json}, ${params.add(
+        JSON.stringify(value),
+      )}) = 1)`;
     }
 
-    if (typeof value === "number") {
-      return `(${this.jsonType(field, params)} IN ('integer', 'real') AND ${this.jsonValue(
-        field,
-        params,
-      )} = ${params.add(value)})`;
-    }
+    // MongoDB-style equality: a scalar matches either an equal value or an
+    // element of an array field. Parameters are added in SQL text order.
+    const scalar = candidate(json, type, value, params);
+    const elementPath = params.add(pathString(field));
+    const element = candidate("je.value", "je.type", value, params);
 
-    if (typeof value === "string") {
-      return `(${this.jsonType(field, params)} = 'text' AND ${this.jsonValue(
-        field,
-        params,
-      )} = ${params.add(value)})`;
-    }
-
-    return `(${this.jsonType(field, params)} IN ('object', 'array') AND raw_lib_json_equal(${this.jsonValue(
-      field,
-      params,
-    )}, ${params.add(JSON.stringify(value))}) = 1)`;
+    return `(${scalar} OR (${type} = 'array' AND EXISTS (SELECT 1 FROM json_each(doc, ${elementPath}) AS je WHERE ${element})))`;
   },
 
   compare(field: string, op: CompareOp, value: unknown, params: SqlParams): string {
@@ -153,6 +146,13 @@ export const sqliteDialect: SqlDialect = {
       .join(" OR ");
 
     return `(CASE WHEN ${caseType} = 'array' THEN EXISTS (SELECT 1 FROM json_each(doc, ${elementPath}) AS je WHERE ${elements}) ELSE (${scalars}) END)`;
+  },
+
+  orderBy(field: string, direction: "asc" | "desc", params: SqlParams): string {
+    const rank = this.jsonValue(field, params);
+    const value = this.jsonValue(field, params);
+    const order = direction === "asc" ? "ASC" : "DESC";
+    return `(CASE WHEN ${rank} IS NULL THEN 1 ELSE 0 END) ASC, ${value} ${order}`;
   },
 
   textMatch(field: string, op: TextOp, value: string, params: SqlParams): string {

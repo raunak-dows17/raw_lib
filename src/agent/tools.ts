@@ -4,7 +4,7 @@ import type { RawQl } from "../core/engine/engine";
 import { RawLibError, toRawLibError } from "../core/errors";
 import type { Query } from "../core/types/query";
 import type { Result } from "../core/types/result";
-import { isPlainObject } from "../core/utils";
+import { getPath, isPlainObject, setPath } from "../core/utils";
 import { capRows, describeEntityFields, guardQuery, redactRows, rowCount } from "./policy";
 import type {
   AgentContext,
@@ -107,7 +107,10 @@ export function defineAgentTools(config: AgentToolkitConfig): AgentToolkit {
     },
   ];
 
-  async function describe(entity: string): Promise<Result<EntityDescription>> {
+  async function describe(
+    entity: string,
+    context: AgentContext,
+  ): Promise<Result<EntityDescription>> {
     const name = entity.trim();
     if (!name) {
       return {
@@ -126,12 +129,20 @@ export function defineAgentTools(config: AgentToolkitConfig): AgentToolkit {
     const config = entities[name];
     let sample = config?.sample;
 
-    if (!config?.fields && !sample) {
-      const result = await db.execute<Record<string, unknown>[]>(
+    if (!config?.fields && !sample && policy.allowOps.has("list")) {
+      // Schema inference reads a row, so it must go through the same policy
+      // guard (tenant scope, allowlists) as any other read.
+      const guarded = await guardQuery(
         { op: "list", entity: name, page: { limit: 1 } },
-        { validate: false },
+        policy,
+        context,
       );
-      if (result.ok) sample = result.data[0];
+      if (guarded.ok) {
+        const result = await db.execute<Record<string, unknown>[]>(guarded.data.query, {
+          validate: false,
+        });
+        if (result.ok) sample = result.data[0];
+      }
     }
 
     const fields = describeEntityFields(config, sample, policy, name);
@@ -269,7 +280,7 @@ export function defineAgentTools(config: AgentToolkitConfig): AgentToolkit {
           if (typeof args.entity !== "string") {
             throw new RawLibError("VALIDATION_FAILED", "`entity` must be a string");
           }
-          const result = await describe(args.entity);
+          const result = await describe(args.entity, options.context);
           return {
             result,
             payload: result,
@@ -410,35 +421,48 @@ function redactForQuery(
   redactFields: readonly string[],
   policy: NormalizedAgentPolicy,
 ): unknown {
-  const fields = [...redactFields];
-  const lookups: { as: string; entity: string }[] = [];
-
-  for (const step of query.pipeline ?? []) {
-    if ("$lookup" in step) {
-      lookups.push({ as: step.$lookup.as, entity: step.$lookup.from });
-    }
-  }
-
-  let output = redactRows(value, fields);
-
-  for (const lookup of lookups) {
-    const target = [...new Set([...(policy.redactFields[lookup.entity] ?? [])])];
-    if (target.length === 0) continue;
-    output = redactLookup(output, lookup.as, target);
-  }
-
-  return output;
+  const output = redactRows(value, redactFields);
+  return redactPipeline(output, query.pipeline, policy);
 }
 
-function redactLookup(value: unknown, as: string, fields: readonly string[]): unknown {
-  if (Array.isArray(value)) {
-    return value.map((entry) => redactLookup(entry, as, fields));
-  }
-  if (!isPlainObject(value)) return value;
+/**
+ * Redact joined rows, including nested `$lookup` pipelines. The lookup alias is
+ * resolved as a path so `as: "profile.user"` is handled too.
+ */
+function redactPipeline(
+  value: unknown,
+  pipeline: unknown[] | undefined,
+  policy: NormalizedAgentPolicy,
+): unknown {
+  if (!pipeline || pipeline.length === 0) return value;
 
-  const copy = { ...value };
-  if (Array.isArray(copy[as])) {
-    copy[as] = redactRows(copy[as], fields);
+  let rows = Array.isArray(value) ? value : [value];
+
+  for (const step of pipeline) {
+    if (!isPlainObject(step) || !isPlainObject(step.$lookup)) continue;
+
+    const lookup = step.$lookup;
+    const as = lookup.as;
+    const from = lookup.from;
+    if (typeof as !== "string" || typeof from !== "string") continue;
+
+    const fields = policy.redactFields[from] ?? [];
+    const nested = Array.isArray(lookup.pipeline) ? lookup.pipeline : undefined;
+
+    rows = rows.map((row) => {
+      if (!isPlainObject(row)) return row;
+
+      const copy = { ...row };
+      const joined = getPath(copy, as);
+
+      if (Array.isArray(joined)) {
+        const redacted = joined.map((entry) => redactRows(entry, fields));
+        setPath(copy, as, redactPipeline(redacted, nested, policy));
+      }
+
+      return copy;
+    });
   }
-  return copy;
+
+  return Array.isArray(value) ? rows : rows[0];
 }

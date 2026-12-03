@@ -204,3 +204,39 @@ describe("RawQl engine", () => {
     }
   });
 });
+
+describe("write safety", () => {
+  const filters = [{ $or: [] }, { $and: [] }, { $not: {} }, { id: undefined }, { $or: [{}] }];
+
+  for (const where of filters) {
+    it(`does not delete every row for where ${JSON.stringify(where)}`, async () => {
+      const db = createRawQl({ adapter: new MemoryAdapter({ seed }) });
+      const result = await db.execute({ op: "delete", entity: "users", where } as any);
+
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe("VALIDATION_FAILED");
+
+      const count = await db.execute<number>({ op: "count", entity: "users" });
+      expect(count.ok).toBe(true);
+      if (count.ok) expect(count.data).toBe(2);
+    });
+  }
+
+  it("does not pollute prototypes through pipelines", async () => {
+    const db = createRawQl({ adapter: new MemoryAdapter({ seed }) });
+
+    for (const pipeline of [
+      [{ $addFields: { "__proto__.polluted": "yes" } }],
+      [{ $lookup: { from: "users", localField: "id", foreignField: "id", as: "__proto__.pwn" } }],
+      [{ $project: { "__proto__.polluted": 1 } }],
+      [{ $unwind: "__proto__.polluted" }],
+    ]) {
+      const result = await db.execute({ op: "aggregate", entity: "users", pipeline } as any);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe("VALIDATION_FAILED");
+    }
+
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(({} as Record<string, unknown>).pwn).toBeUndefined();
+  });
+});

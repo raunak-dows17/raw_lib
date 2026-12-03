@@ -8,7 +8,7 @@
   },
   "dependencies": {
     "fastify": "^5.0.0",
-    "raw_lib": "^2.0.0"
+    "raw_lib": "^2.2.4"
   },
   "devDependencies": {
     "@types/node": "^26.0.0",

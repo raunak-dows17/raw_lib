@@ -143,6 +143,15 @@ describe("v.record and v.union", () => {
     ]);
   });
 
+  it("does not pollute prototypes through reserved record keys", () => {
+    const input = JSON.parse('{"__proto__":{"polluted":true}}');
+    const output = v.record(v.any()).parse(input);
+
+    expect(Object.hasOwn(output, "__proto__")).toBe(true);
+    expect(Object.getPrototypeOf(output)).toBe(Object.prototype);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
   it("parses unions", () => {
     const schema = v.union([v.string(), v.number()]);
     expect(schema.parse("a")).toBe("a");

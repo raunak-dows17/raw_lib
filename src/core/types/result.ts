@@ -10,6 +10,8 @@ export type PageMeta = {
 export type Meta = {
   page?: PageMeta;
   count?: number;
+  /** Number of rows affected by an `update` or `delete`. */
+  matched?: number;
   tookMs?: number;
   adapter?: string;
 };

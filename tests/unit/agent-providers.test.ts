@@ -79,6 +79,7 @@ describe("openai adapter", () => {
     expect(body.tools[0].function.name).toBe("query");
     expect(body.messages[0]).toEqual({ role: "system", content: "system" });
     expect(body.messages[1]).toEqual({ role: "user", content: "How many users?" });
+    expect(body.messages[2].tool_calls[0].id).toBe("c1");
     expect(body.messages[2].tool_calls[0].function.arguments).toBe('{"query":{"op":"count"}}');
     expect(body.messages[3]).toEqual({
       role: "tool",

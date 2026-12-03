@@ -159,6 +159,46 @@ describe("defineAgentTools", () => {
     });
   });
 
+  it("scopes schema inference to the tenant", async () => {
+    const db = createRawQl({
+      adapter: new MemoryAdapter({
+        seed: {
+          events: [
+            { id: "e2", tenantId: "t2", kind: "secret", secretFlag: true },
+            { id: "e1", tenantId: "t1", kind: "signup" },
+          ],
+        },
+      }),
+      entities: { events: { collection: "events" } },
+    });
+    const policy = normalizePolicy(
+      { allowEntities: ["events"], tenantScope: (ctx) => ({ tenantId: ctx.tenant }) },
+      { events: {} },
+    );
+    const toolkit = defineAgentTools({ db, policy, entities: { events: {} } });
+
+    const scoped = await toolkit.execute(
+      { id: "c1", name: "describe_entity", arguments: { entity: "events" } },
+      { runId: "run-1", context: { tenant: "t1" } },
+    );
+    const unscoped = await toolkit.execute(
+      { id: "c2", name: "describe_entity", arguments: { entity: "events" } },
+      { runId: "run-2", context: {} },
+    );
+
+    expect(scoped.result.ok && scoped.result.data).toMatchObject({
+      fields: { id: { type: "string" }, kind: { type: "string" } },
+    });
+    if (scoped.result.ok) {
+      expect((scoped.result.data as { fields: Record<string, unknown> }).fields.secretFlag).toBe(
+        undefined,
+      );
+    }
+
+    // Missing tenant context fails closed, so no sample is read.
+    expect(unscoped.result.ok && unscoped.result.data).toMatchObject({ fields: {} });
+  });
+
   it("rejects empty and disallowed entities", async () => {
     const toolkit = setup();
     const empty = await toolkit.execute(

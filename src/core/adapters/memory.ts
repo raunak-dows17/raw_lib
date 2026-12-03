@@ -114,6 +114,7 @@ export class MemoryAdapter implements Adapter {
 
     const idField = query.entity.idField;
     const input = Array.isArray(data) ? data : [data];
+    const rows = this.rows(query.entity.name);
 
     const created = input.map((item) => {
       if (!isPlainObject(item)) {
@@ -129,15 +130,27 @@ export class MemoryAdapter implements Adapter {
         row[idField] = randomUUID();
       }
 
-      this.rows(query.entity.name).push(row);
-      return clone(row);
+      return row;
     });
 
-    if (Array.isArray(data)) {
-      return { kind: "items", items: created as T[] };
+    // Detect duplicate ids before inserting so a batch is all-or-nothing and
+    // memory matches SQL primary-key and Mongo `_id` semantics.
+    const seen = new Set<string>();
+    for (const row of created) {
+      const key = String(row[idField]);
+      if (seen.has(key) || rows.some((existing) => String(existing[idField]) === key)) {
+        throw new RawLibError("CONFLICT", `A row with ${idField} \`${key}\` already exists`);
+      }
+      seen.add(key);
     }
 
-    return { kind: "item", item: created[0] as T };
+    rows.push(...created);
+
+    if (Array.isArray(data)) {
+      return { kind: "items", items: created.map((row) => clone(row)) as T[] };
+    }
+
+    return { kind: "item", item: clone(created[0] as Record<string, unknown>) as T };
   }
 
   private async update<T>(query: NormalizedQuery): Promise<AdapterResult<T>> {
@@ -158,6 +171,10 @@ export class MemoryAdapter implements Adapter {
 
     const patch = clone(query.data) as Record<string, unknown>;
     delete patch[query.entity.idField];
+    // `undefined` is not a JSON value; SQL and Mongo skip it on update.
+    for (const [key, value] of Object.entries(patch)) {
+      if (value === undefined) delete patch[key];
+    }
 
     for (const index of indices) {
       rows[index] = { ...rows[index], ...patch };

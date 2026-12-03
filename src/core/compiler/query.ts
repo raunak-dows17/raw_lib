@@ -2,6 +2,7 @@ import { RawLibError } from "../errors";
 import type { ResolvedEntity } from "../types/entity";
 import type { NormalizedQuery } from "../types/normalized";
 import type { Op, Query } from "../types/query";
+import { assertSafePath } from "../utils";
 import { compilePipeline } from "./pipeline";
 import { compileSort } from "./sort";
 import { compileWhere } from "./where";
@@ -30,10 +31,27 @@ export function normalizeQuery<T>(
         ? normalizePage(query.page, defaultLimit, maxLimit)
         : undefined;
 
+  const where = compileWhere(query.where);
+  if (!where && (query.op === "get" || query.op === "update" || query.op === "delete")) {
+    throw new RawLibError(
+      "VALIDATION_FAILED",
+      `\`${query.op}\` requires a non-empty \`where\` clause`,
+    );
+  }
+
+  if (query.select) {
+    for (const field of query.select) {
+      if (typeof field !== "string" || field.length === 0) {
+        throw new RawLibError("VALIDATION_FAILED", "`select` fields must be non-empty strings");
+      }
+      assertSafePath(field);
+    }
+  }
+
   return {
     op: query.op,
     entity,
-    where: compileWhere(query.where),
+    where,
     data: query.data,
     sort: compileSort(query.sort),
     select: query.select ? [...query.select] : undefined,

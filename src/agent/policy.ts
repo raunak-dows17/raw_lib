@@ -141,8 +141,13 @@ function fieldDenied(denied: readonly string[], field: string): boolean {
   );
 }
 
-function checkField(policy: NormalizedAgentPolicy, entity: string, field: string): string | null {
-  if (fieldDenied(fieldsFor(policy.denyFields, entity), field)) {
+function checkField(
+  policy: NormalizedAgentPolicy,
+  entity: string,
+  field: string,
+  extraDenied: readonly string[] = [],
+): string | null {
+  if (fieldDenied(fieldsFor(policy.denyFields, entity), field) || fieldDenied(extraDenied, field)) {
     return `Field \`${field}\` is not allowed`;
   }
   return null;
@@ -153,6 +158,7 @@ function checkWhere(
   policy: NormalizedAgentPolicy,
   entity: string,
   path: string,
+  extraDenied: readonly string[] = [],
 ): string | null {
   if (where === undefined) return null;
   if (!isPlainObject(where)) return `${path} must be an object`;
@@ -161,14 +167,14 @@ function checkWhere(
     if (key === "$and" || key === "$or") {
       if (!Array.isArray(value)) return `${path}.${key} must be an array`;
       for (const [index, clause] of value.entries()) {
-        const issue = checkWhere(clause, policy, entity, `${path}.${key}[${index}]`);
+        const issue = checkWhere(clause, policy, entity, `${path}.${key}[${index}]`, extraDenied);
         if (issue) return issue;
       }
       continue;
     }
 
     if (key === "$not") {
-      const issue = checkWhere(value, policy, entity, `${path}.$not`);
+      const issue = checkWhere(value, policy, entity, `${path}.$not`, extraDenied);
       if (issue) return issue;
       continue;
     }
@@ -177,7 +183,7 @@ function checkWhere(
       return `${path}.${key} is not a supported filter`;
     }
 
-    const issue = checkField(policy, entity, key);
+    const issue = checkField(policy, entity, key, extraDenied);
     if (issue) return issue;
 
     if (isPlainObject(value)) {
@@ -208,7 +214,12 @@ function checkWhere(
   return null;
 }
 
-function checkSort(sort: unknown, policy: NormalizedAgentPolicy, entity: string): string | null {
+function checkSort(
+  sort: unknown,
+  policy: NormalizedAgentPolicy,
+  entity: string,
+  extraDenied: readonly string[] = [],
+): string | null {
   if (sort === undefined) return null;
 
   if (Array.isArray(sort)) {
@@ -219,7 +230,7 @@ function checkSort(sort: unknown, policy: NormalizedAgentPolicy, entity: string)
       if (entry.direction !== "asc" && entry.direction !== "desc") {
         return "sort direction must be `asc` or `desc`";
       }
-      const issue = checkField(policy, entity, entry.field);
+      const issue = checkField(policy, entity, entry.field, extraDenied);
       if (issue) return issue;
     }
     return null;
@@ -231,7 +242,7 @@ function checkSort(sort: unknown, policy: NormalizedAgentPolicy, entity: string)
     if (direction !== "asc" && direction !== "desc") {
       return "sort direction must be `asc` or `desc`";
     }
-    const issue = checkField(policy, entity, field);
+    const issue = checkField(policy, entity, field, extraDenied);
     if (issue) return issue;
   }
 
@@ -270,7 +281,9 @@ function checkPipeline(
   if (!Array.isArray(pipeline)) return "pipeline must be an array";
 
   let stages = 0;
-  const inspect = (steps: unknown[], path: string): string | null => {
+  const inspect = (steps: unknown[], path: string, scope: string): string | null => {
+    const redacted = fieldsFor(policy.redactFields, scope);
+
     for (const [index, step] of steps.entries()) {
       if (!isPlainObject(step)) return `${path}[${index}] must be an object`;
       const keys = Object.keys(step);
@@ -281,7 +294,7 @@ function checkPipeline(
       const value = step[stage];
 
       if (stage === "$match") {
-        const issue = checkWhere(value, policy, entity, `${path}[${index}].$match`);
+        const issue = checkWhere(value, policy, scope, `${path}[${index}].$match`, redacted);
         if (issue) return issue;
       } else if (stage === "$project") {
         if (!isPlainObject(value)) return `${path}[${index}].$project must be an object`;
@@ -289,7 +302,7 @@ function checkPipeline(
           if (flag !== 0 && flag !== 1) {
             return `${path}[${index}].$project.${field} must be 0 or 1`;
           }
-          const issue = checkField(policy, entity, field);
+          const issue = checkField(policy, scope, field, redacted);
           if (issue) return issue;
         }
       } else if (stage === "$group") {
@@ -301,7 +314,7 @@ function checkPipeline(
         const fields = typeof by === "string" ? [by] : Object.values(by);
         for (const field of fields) {
           if (typeof field !== "string") return `${path}[${index}].$group.by is invalid`;
-          const issue = checkField(policy, entity, field);
+          const issue = checkField(policy, scope, field, redacted);
           if (issue) return issue;
         }
         if (value.fields !== undefined && !isPlainObject(value.fields)) {
@@ -315,13 +328,13 @@ function checkPipeline(
           ) {
             return `${path}[${index}].$group.fields.${name} is invalid`;
           }
-          if (typeof agg.field === "string") {
-            const issue = checkField(policy, entity, agg.field);
+          if (agg.op !== "count" && typeof agg.field === "string") {
+            const issue = checkField(policy, scope, agg.field, redacted);
             if (issue) return issue;
           }
         }
       } else if (stage === "$sort") {
-        const issue = checkSort(value, policy, entity);
+        const issue = checkSort(value, policy, scope, redacted);
         if (issue) return issue;
       } else if (stage === "$limit" || stage === "$skip") {
         if (!Number.isInteger(value) || (value as number) < 0) {
@@ -330,12 +343,12 @@ function checkPipeline(
       } else if (stage === "$unwind") {
         const path = unwindPath(value);
         if (!path) return `${path}[${index}].$unwind is invalid`;
-        const issue = checkField(policy, entity, path);
+        const issue = checkField(policy, scope, path, redacted);
         if (issue) return issue;
       } else if (stage === "$addFields") {
         if (!isPlainObject(value)) return `${path}[${index}].$addFields must be an object`;
         for (const field of Object.keys(value)) {
-          const issue = checkField(policy, entity, field);
+          const issue = checkField(policy, scope, field, redacted);
           if (issue) return issue;
         }
       } else if (stage === "$count") {
@@ -353,11 +366,15 @@ function checkPipeline(
           }
         }
         for (const field of [value.localField, value.as]) {
-          const issue = checkField(policy, entity, field as string);
+          const issue = checkField(policy, scope, field as string, redacted);
           if (issue) return issue;
         }
         if (value.pipeline !== undefined) {
-          const issue = inspect(value.pipeline as unknown[], `${path}[${index}].$lookup.pipeline`);
+          const issue = inspect(
+            value.pipeline as unknown[],
+            `${path}[${index}].$lookup.pipeline`,
+            value.from,
+          );
           if (issue) return issue;
         }
       }
@@ -365,7 +382,7 @@ function checkPipeline(
     return null;
   };
 
-  const issue = inspect(pipeline as unknown[], "pipeline");
+  const issue = inspect(pipeline as unknown[], "pipeline", entity);
   if (issue) return issue;
   if (stages > policy.maxPipelineStages) {
     return `Pipeline has ${stages} stages; maximum is ${policy.maxPipelineStages}`;
@@ -373,8 +390,49 @@ function checkPipeline(
   return null;
 }
 
+/**
+ * Enforce the row budget inside the pipeline itself. A `$limit` above `maxRows`
+ * would otherwise make the database do more work than the policy allows.
+ */
+function clampLimits(steps: unknown[], maxRows: number, decisions: string[]): void {
+  for (const step of steps) {
+    if (!isPlainObject(step)) continue;
+
+    if (typeof step.$limit === "number" && step.$limit > maxRows) {
+      decisions.push(`Clamped $limit from ${step.$limit} to ${maxRows}`);
+      step.$limit = maxRows;
+    }
+
+    if (isPlainObject(step.$lookup) && Array.isArray(step.$lookup.pipeline)) {
+      clampLimits(step.$lookup.pipeline, maxRows, decisions);
+    }
+  }
+}
+
 function applyTenant(where: Where<any> | undefined, tenant: Where<any>): Where<any> {
   return where ? { $and: [tenant, where] } : tenant;
+}
+
+/**
+ * Scope every `$lookup` in a pipeline to the tenant. Foreign rows that do not
+ * match the tenant disappear from the joined array instead of leaking.
+ */
+function scopeLookups(steps: unknown[], tenant: Where<any>): boolean {
+  let changed = false;
+
+  for (const step of steps) {
+    if (!isPlainObject(step) || !isPlainObject(step.$lookup)) continue;
+
+    const lookup = step.$lookup;
+    const pipeline = Array.isArray(lookup.pipeline) ? lookup.pipeline : [];
+    pipeline.unshift({ $match: clone(tenant) });
+    lookup.pipeline = pipeline;
+    changed = true;
+
+    if (scopeLookups(pipeline, tenant)) changed = true;
+  }
+
+  return changed;
 }
 
 export async function guardQuery(
@@ -406,10 +464,12 @@ export async function guardQuery(
       throw new RawLibError("FORBIDDEN", `Entity \`${query.entity}\` is not allowed`);
     }
 
-    const whereIssue = checkWhere(query.where, policy, query.entity, "where");
+    const redacted = fieldsFor(policy.redactFields, query.entity);
+
+    const whereIssue = checkWhere(query.where, policy, query.entity, "where", redacted);
     if (whereIssue) throw new RawLibError("FORBIDDEN", whereIssue);
 
-    const sortIssue = checkSort(query.sort, policy, query.entity);
+    const sortIssue = checkSort(query.sort, policy, query.entity, redacted);
     if (sortIssue) throw new RawLibError("FORBIDDEN", sortIssue);
 
     const selectIssue = checkSelect(query.select, policy, query.entity);
@@ -417,6 +477,10 @@ export async function guardQuery(
 
     const pipelineIssue = checkPipeline(query.pipeline, policy, query.entity);
     if (pipelineIssue) throw new RawLibError("FORBIDDEN", pipelineIssue);
+
+    if (query.op === "aggregate" && query.pipeline) {
+      clampLimits(query.pipeline, policy.maxRows, decisions);
+    }
 
     if (query.data !== undefined) {
       const rows = Array.isArray(query.data) ? query.data : [query.data];
@@ -455,15 +519,22 @@ export async function guardQuery(
       if (!isPlainObject(tenant)) {
         throw new RawLibError("INTERNAL_ERROR", "`tenantScope` must return a where object");
       }
+      const hasScope = Object.values(tenant).some((value) => value !== undefined);
+      if (Object.keys(tenant).length === 0 || !hasScope) {
+        // Fail closed: a configured tenant scope that resolves to nothing must
+        // never degrade into an unscoped query.
+        throw new RawLibError("FORBIDDEN", "Tenant scope could not be resolved for this request");
+      }
 
-      if (tenant && Object.keys(tenant).length > 0) {
-        if (query.op === "aggregate") {
-          query.pipeline = [{ $match: tenant }, ...(query.pipeline ?? [])];
-          decisions.push("Injected tenant scope into the pipeline");
-        } else {
-          query.where = applyTenant(query.where, tenant);
-          decisions.push("Injected tenant scope into the filter");
+      if (query.op === "aggregate") {
+        query.pipeline = [{ $match: tenant }, ...(query.pipeline ?? [])];
+        decisions.push("Injected tenant scope into the pipeline");
+        if (scopeLookups(query.pipeline, tenant)) {
+          decisions.push("Injected tenant scope into lookups");
         }
+      } else {
+        query.where = applyTenant(query.where, tenant);
+        decisions.push("Injected tenant scope into the filter");
       }
     }
 

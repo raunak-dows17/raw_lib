@@ -1,7 +1,7 @@
 import { applySort, compareForOrder, matches } from "./matching";
 import type { NormalizedPipelineStep } from "./types/normalized";
 import type { Agg, GroupSpec, UnwindSpec } from "./types/query";
-import { clone, deletePath, getPath, setPath, valuesEqual } from "./utils";
+import { clone, deletePath, getPath, setOwn, setPath, valuesEqual } from "./utils";
 
 export type RowSource = (
   collection: string,
@@ -102,7 +102,7 @@ function applyGroup(rows: Record<string, unknown>[], group: GroupSpec): Record<s
     const result: Record<string, unknown> = { _id: id };
 
     for (const [name, spec] of Object.entries(group.fields ?? {})) {
-      result[name] = aggregateField(groupRows, spec);
+      setOwn(result, name, aggregateField(groupRows, spec));
     }
 
     output.push(result);

@@ -184,6 +184,9 @@ export function preparePatch(
     if (idField === "id" && (key === "_id" || key.startsWith("id.") || key.startsWith("_id."))) {
       continue;
     }
+    // `undefined` is not a JSON value. Memory and SQL skip it on update, so
+    // skip it here instead of storing null.
+    if (value === undefined) continue;
     patch[toMongoField(key, idField)] = normalizeValue(value);
   }
 

@@ -42,6 +42,43 @@ const DEFAULT_ENTITIES: AuthEntityNames = {
 const DEFAULT_PASSWORD_MIN_LENGTH = 8;
 const MAX_PASSWORD_LENGTH = 1024;
 
+const identityLocks = new Map<string, Promise<void>>();
+
+/**
+ * Serialize operations that share an identity within this process. Database
+ * unique indexes are still required across processes; this closes the
+ * check-then-create window for a single auth instance.
+ */
+async function withIdentityLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const previous = identityLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const next = previous.then(() => gate);
+  identityLocks.set(key, next);
+
+  await previous;
+
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (identityLocks.get(key) === next) identityLocks.delete(key);
+  }
+}
+
+async function withIdentityLocks<T>(keys: string[], fn: () => Promise<T>): Promise<T> {
+  const unique = [...new Set(keys.filter(Boolean))].sort();
+
+  const acquire = (index: number): Promise<T> => {
+    if (index >= unique.length) return fn();
+    return withIdentityLock(unique[index] as string, () => acquire(index + 1));
+  };
+
+  return acquire(0);
+}
+
 function failure<T>(error: RawLibErrorShape): Result<T> {
   return { ok: false, error };
 }
@@ -148,7 +185,8 @@ export function createAuth(config: AuthConfig): Auth {
   }
 
   const secret = config.secret;
-  const secretLength = typeof secret === "string" ? secret.length : (secret?.length ?? 0);
+  const secretLength =
+    typeof secret === "string" ? new TextEncoder().encode(secret).length : (secret?.length ?? 0);
   if (secretLength < 16) {
     throw new RawLibError("VALIDATION_FAILED", "`secret` must be at least 16 bytes");
   }
@@ -430,51 +468,59 @@ export function createAuth(config: AuthConfig): Auth {
           throw new RawLibError("VALIDATION_FAILED", "Provide an email, phone, or username");
         }
 
-        const existing = await execute<unknown[]>({
-          op: "list",
-          entity: entities.users,
-          where,
-          page: { limit: 1 },
+        const lockKeys = [
+          ...(email ? [`email:${email}`] : []),
+          ...(username ? [`username:${username}`] : []),
+          ...(phone ? [`phone:${phone}`] : []),
+        ];
+
+        return withIdentityLocks(lockKeys, async () => {
+          const existing = await execute<unknown[]>({
+            op: "list",
+            entity: entities.users,
+            where,
+            page: { limit: 1 },
+          });
+
+          if (!existing.ok) return failure(existing.error);
+          if (existing.data.length > 0) {
+            throw new RawLibError("CONFLICT", "Identifier is already registered");
+          }
+
+          const timestamp = nowIso();
+          const doc: Record<string, unknown> = {
+            ...(input.metadata ? { metadata: input.metadata } : {}),
+            ...(email ? { email } : {}),
+            ...(phone ? { phone } : {}),
+            ...(username ? { username } : {}),
+            passwordHash: await hasher.hash(input.password),
+            roles: input.roles ?? [],
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          };
+
+          const created = await execute<User>({
+            op: "create",
+            entity: entities.users,
+            data: doc,
+          });
+
+          if (!created.ok) return failure(created.error);
+
+          // Never let metadata shadow the canonical fields.
+          const user: User = {
+            ...created.data,
+            ...(email ? { email } : {}),
+            ...(phone ? { phone } : {}),
+            ...(username ? { username } : {}),
+            passwordHash: doc.passwordHash as string,
+            roles: input.roles ?? [],
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          };
+
+          return { ok: true, data: await createSession(user, input.device) };
         });
-
-        if (!existing.ok) return failure(existing.error);
-        if (existing.data.length > 0) {
-          throw new RawLibError("CONFLICT", "Identifier is already registered");
-        }
-
-        const timestamp = nowIso();
-        const doc: Record<string, unknown> = {
-          ...(input.metadata ? { metadata: input.metadata } : {}),
-          ...(email ? { email } : {}),
-          ...(phone ? { phone } : {}),
-          ...(username ? { username } : {}),
-          passwordHash: await hasher.hash(input.password),
-          roles: input.roles ?? [],
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        };
-
-        const created = await execute<User>({
-          op: "create",
-          entity: entities.users,
-          data: doc,
-        });
-
-        if (!created.ok) return failure(created.error);
-
-        // Never let metadata shadow the canonical fields.
-        const user: User = {
-          ...created.data,
-          ...(email ? { email } : {}),
-          ...(phone ? { phone } : {}),
-          ...(username ? { username } : {}),
-          passwordHash: doc.passwordHash as string,
-          roles: input.roles ?? [],
-          createdAt: timestamp,
-          updatedAt: timestamp,
-        };
-
-        return { ok: true, data: await createSession(user, input.device) };
       });
     },
 
@@ -629,6 +675,12 @@ export function createAuth(config: AuthConfig): Auth {
             const otp = await findOtp(input.otpId);
             if (!otp) throw new RawLibError("OTP_INVALID", "Invalid verification code");
 
+            // This method creates a session, so only login codes may be used.
+            // Codes issued for contact verification must not grant access.
+            if (otp.purpose !== "login") {
+              throw new RawLibError("OTP_INVALID", "Invalid verification code");
+            }
+
             if (otp.consumedAt) {
               throw new RawLibError("OTP_ALREADY_USED", "Verification code has already been used");
             }
@@ -739,10 +791,16 @@ export function createAuth(config: AuthConfig): Auth {
           lastUsedAt: refreshedAt.toISOString(),
         };
 
+        // Compare-and-set on the current hash: a concurrent refresh that read
+        // the same session must not rotate it twice.
         const result = await execute({
           op: "update",
           entity: entities.sessions,
-          where: { id: session.id },
+          where: {
+            id: session.id,
+            refreshTokenHash: session.refreshTokenHash,
+            revokedAt: null,
+          },
           data: {
             refreshTokenHash,
             refreshTokenHistory: history,
@@ -753,7 +811,12 @@ export function createAuth(config: AuthConfig): Auth {
           },
         });
 
-        if (!result.ok) return failure(result.error);
+        if (!result.ok) {
+          if (result.error.code === "NOT_FOUND") {
+            throw new RawLibError("TOKEN_INVALID", "Refresh token has already been used");
+          }
+          return failure(result.error);
+        }
 
         const { accessToken, accessExpiresAt } = await issueAccessToken(user, updated);
 

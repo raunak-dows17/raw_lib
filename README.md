@@ -2,7 +2,7 @@
 
 Modular, adapter-driven query, validation, and authentication toolkit for Node.js.
 
-> Status: **2.2.0** — core, Mongo, SQL, validation, auth, OTP, the policy-enforced
+> Status: **2.2.4** — core, Mongo, SQL, validation, auth, OTP, the policy-enforced
 > `raw_lib/agent` data agent, and the `raw_lib/rawly` intent layer are complete.
 
 See [`MIGRATION.md`](MIGRATION.md) if you are upgrading from 1.x, [`CHANGELOG.md`](CHANGELOG.md)
@@ -142,14 +142,19 @@ const db = createRawQl({
 });
 ```
 
-Filters are compiled to SQL and pushed down to the database. Sorting, pagination, selection, and
-pipeline stages run through the same runtime as the memory adapter, so behaviour is identical
-across adapters. Tables are created lazily on first use; set `autoCreate: false` when migrations
-own the schema. Postgres also creates a GIN index on the document column.
+Filters, sorting, and pagination are compiled to SQL and pushed down to the database. Selection
+and pipeline stages run through the same runtime as the memory adapter, so behaviour is identical
+across adapters. `get` orders by id when no sort is given, so it is deterministic. Tables are
+created lazily on first use; set `autoCreate: false` when migrations own the schema. Postgres also
+creates a GIN index on the document column.
 
-Updates are shallow merges: top-level keys in `data` replace existing values, and the id field
-is never changed. Duplicate ids surface as `CONFLICT`. Both adapters accept an existing
-`DatabaseSync` or `Pool` for tests and connection sharing.
+Updates are shallow merges: top-level keys in `data` replace existing values, `undefined` values
+are skipped, and the id field is never changed. Duplicate ids surface as `CONFLICT`. Both adapters
+accept an existing `DatabaseSync` or `Pool` for tests and connection sharing.
+
+> **Dates:** SQL rows are JSON, so `Date` values are stored as ISO strings and come back as
+> strings. The memory adapter and MongoDB preserve `Date` instances. Normalize dates at the
+> boundary when you need identical types across adapters.
 
 ## Validation
 
@@ -242,6 +247,11 @@ await auth.logout({ refreshToken });
   pluggable `PasswordHasher` for bcrypt or argon2.
 - `auth.sessions.list`, `auth.sessions.revoke`, `auth.logoutAll`, and hooks such as
   `onLoginFailed` and `onSessionRevoked` cover session administration and auditing.
+- Registration and refresh rotation are atomic within a process. Across processes and instances,
+  add a **unique index** on `users.email`, `users.username`, and `users.phone` (whichever you use)
+  so concurrent registration maps to `CONFLICT` instead of creating duplicates.
+- Session administration methods act on the IDs you pass. They do not check that the caller owns
+  the session; enforce that in your route or handler before calling `revoke`/`logoutAll`.
 
 ### OTP login
 
@@ -341,10 +351,16 @@ Guardrails are enforced in code, not in the prompt:
 - Read-only by default (`list`, `get`, `count`, `aggregate`); writes need an explicit
   `allowOps` entry **and** an `approve` callback.
 - Entity allowlists, field deny lists, and PII redaction.
-- Server-side `tenantScope` injected into every filter and aggregation.
+- Server-side `tenantScope` injected into every filter and aggregation **and into `$lookup`
+  pipelines**. A configured scope that resolves to an empty value rejects the request instead of
+  falling back to unscoped reads.
+- Redacted fields cannot be used in `where`, `sort`, `$match`, `$group`, or `$sort`, so a filter
+  cannot confirm a value the policy hides.
 - Page, row, pipeline-stage, tool-call, token, and timeout budgets.
 - Typed AST only: unknown operators, stages, and raw regex are rejected.
-- Audit records stored through RawQL itself, with PII scrubbed from stored queries.
+- Audit records stored through RawQL itself, with PII scrubbed from stored queries. Audit write
+  failures and auth hooks are intentionally best-effort and never change the user-visible result;
+  monitor your audit store separately if it must be durable.
 
 `mockModel` makes the entire loop deterministic in tests and CI. `openai`, `anthropic`, and
 `ollama` adapters use native tool calling over `fetch`, so there are no model SDK dependencies.
@@ -446,7 +462,32 @@ export const POST = rawlyHandler({ rawly, required: true });
 ```
 
 It reads a bearer token or `rawly_at` cookie, falls back to the `rawly_rt` refresh cookie, and
-maps failures to `400`, `401`, `403`, `504`, or `500`. Use `onContext` to set refreshed cookies.
+writes rotated access/refresh tokens back as `HttpOnly`, `Secure`, `SameSite=Lax` cookies (opt out
+with `persistTokens: false` or tune with `accessCookieOptions` / `refreshCookieOptions`). Auth and
+transport failures map to `400`, `401`, `403`, `504`, or `500`.
+
+A snapshot is a batch, so intent failures are returned in the body with HTTP `200` by default.
+Set `failOnIntentError: true` to map the first failed intent to `404` (`NOT_FOUND`), `409`
+(`CONFLICT`), `403` (`FORBIDDEN`), `429` (`RATE_LIMITED`), and so on. The snapshot body is still
+returned either way. Use `onContext` for custom side effects after session resolution.
+
+Bodies are capped at 1 MiB by default (`maxBodyBytes`), and `cors` adds preflight handling plus
+origin checking:
+
+```ts
+export const POST = rawlyHandler({
+  rawly,
+  required: true,
+  maxBodyBytes: 256 * 1024,
+  cors: {
+    origins: ["https://app.acme.com"],
+    methods: ["POST"],
+    headers: ["content-type", "authorization"],
+    credentials: true,
+    maxAge: 600,
+  },
+});
+```
 
 The typed client posts intents and merges headers:
 

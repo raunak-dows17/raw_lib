@@ -37,6 +37,8 @@ export interface SqlDialect {
   compare(field: string, op: CompareOp, value: unknown, params: SqlParams): string;
   inArray(field: string, values: unknown[], params: SqlParams): string;
   textMatch(field: string, op: TextOp, value: string, params: SqlParams): string;
+  /** ORDER BY expression for a JSON field. Nulls sort last in both directions. */
+  orderBy(field: string, direction: "asc" | "desc", params: SqlParams): string;
   not(expression: string): string;
   translateError?(error: unknown): Error | undefined;
 }

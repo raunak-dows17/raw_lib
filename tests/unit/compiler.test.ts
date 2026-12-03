@@ -93,6 +93,19 @@ describe("compileWhere", () => {
     expect(compileWhere(undefined)).toBeUndefined();
   });
 
+  it("rejects empty logical branches", () => {
+    expectRawLibError(() => compileWhere({ $or: [] } as any));
+    expectRawLibError(() => compileWhere({ $and: [] } as any));
+    expectRawLibError(() => compileWhere({ $not: {} } as any));
+    expectRawLibError(() => compileWhere({ $or: [{}] } as any));
+    expectRawLibError(() => compileWhere({ $and: [{ id: undefined }] } as any));
+  });
+
+  it("rejects unsafe field paths", () => {
+    expectRawLibError(() => compileWhere({ "__proto__.x": 1 } as any));
+    expectRawLibError(() => compileWhere({ "a.constructor.prototype.x": 1 } as any));
+  });
+
   it("rejects invalid operands", () => {
     expectRawLibError(() => compileWhere({ role: { in: "admin" } }));
     expectRawLibError(() => compileWhere({ email: { contains: 1 } }));
@@ -163,6 +176,38 @@ describe("compilePipeline", () => {
       compilePipeline([{ $group: { by: "role", fields: { x: { op: "sum" } } } }]),
     );
   });
+
+  it("rejects unsafe field paths in every stage", () => {
+    expectRawLibError(() => compilePipeline([{ $project: { "__proto__.x": 1 } }]));
+    expectRawLibError(() => compilePipeline([{ $addFields: { "__proto__.x": 1 } }]));
+    expectRawLibError(() => compilePipeline([{ $unwind: "__proto__.x" }]));
+    expectRawLibError(() =>
+      compilePipeline([
+        {
+          $lookup: {
+            from: "posts",
+            localField: "id",
+            foreignField: "userId",
+            as: "__proto__.x",
+          },
+        },
+      ]),
+    );
+    expectRawLibError(() => compilePipeline([{ $count: "__proto__" }]));
+    expectRawLibError(() =>
+      compilePipeline([{ $group: { by: Object.fromEntries([["__proto__", "role"]]) } }]),
+    );
+    expectRawLibError(() =>
+      compilePipeline([
+        {
+          $group: {
+            by: "role",
+            fields: Object.fromEntries([["__proto__", { op: "count" }]]),
+          },
+        },
+      ]),
+    );
+  });
 });
 
 describe("normalizeQuery", () => {
@@ -197,6 +242,35 @@ describe("normalizeQuery", () => {
       normalizeQuery({ op: "update", entity: "users", data: { name: "A" } }, entity),
     );
     expectRawLibError(() => normalizeQuery({ op: "delete", entity: "users" }, entity));
+  });
+
+  it("rejects where clauses that compile to nothing for writes", () => {
+    const filters = [
+      { $or: [] },
+      { $and: [] },
+      { $not: {} },
+      { id: undefined },
+      { $or: [{ id: undefined }] },
+    ];
+
+    for (const where of filters) {
+      expectRawLibError(() =>
+        normalizeQuery({ op: "delete", entity: "users", where } as any, entity),
+      );
+      expectRawLibError(() =>
+        normalizeQuery({ op: "update", entity: "users", where, data: { x: 1 } } as any, entity),
+      );
+      expectRawLibError(() => normalizeQuery({ op: "get", entity: "users", where } as any, entity));
+    }
+  });
+
+  it("rejects unsafe select and sort paths", () => {
+    expectRawLibError(() =>
+      normalizeQuery({ op: "list", entity: "users", select: ["__proto__.x"] }, entity),
+    );
+    expectRawLibError(() =>
+      normalizeQuery({ op: "list", entity: "users", sort: { "__proto__.x": "asc" } }, entity),
+    );
   });
 
   it("requires data for create and update", () => {

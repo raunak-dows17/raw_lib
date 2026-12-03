@@ -1,4 +1,4 @@
-import { isPlainObject } from "../core/utils";
+import { isPlainObject, setOwn } from "../core/utils";
 import {
   ArraySchema,
   failure,
@@ -63,7 +63,7 @@ export const v = {
 
       for (const [key, item] of Object.entries(input)) {
         const result = parseAt(value, item, joinPath(path, key)) as ParseResult<InferSchema<S>>;
-        if (result.ok) output[key] = result.value;
+        if (result.ok) setOwn(output, key, result.value);
         else issues.push(...result.issues);
       }
 

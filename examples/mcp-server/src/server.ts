@@ -96,7 +96,7 @@ const queryShape = z.object({
   pipeline: z.array(z.record(z.string(), z.unknown())).optional(),
 });
 
-const server = new McpServer({ name: "raw-lib-agent", version: "2.1.0" });
+const server = new McpServer({ name: "raw-lib-agent", version: "2.2.4" });
 
 server.registerTool(
   "describe_entity",

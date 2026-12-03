@@ -1,6 +1,6 @@
 # raw_lib v2 — Protocol Specification
 
-> Version: 2.0.0-alpha · Status: draft
+> Version: 2.2.4 · Status: current
 
 ## 1. Overview
 

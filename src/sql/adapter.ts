@@ -1,10 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { RawLibError } from "../core/errors";
-import { applyPage, applySelect, applySort } from "../core/matching";
+import { applySelect } from "../core/matching";
 import { runPipeline } from "../core/pipeline-runtime";
 import type { Adapter, AdapterResult } from "../core/types/adapter";
 import type { Capability } from "../core/types/capability";
-import type { NormalizedQuery } from "../core/types/normalized";
+import type { NormalizedQuery, NormalizedSort } from "../core/types/normalized";
 import { clone, isPlainObject } from "../core/utils";
 import { compileWhere, type SqlDialect } from "./dialect";
 import { SqlParams } from "./params";
@@ -19,8 +19,9 @@ export type SqlAdapterOptions = {
 
 /**
  * Shared adapter for SQL databases that store a RawQL document in a JSON column.
- * Filters are compiled to SQL; sorting, selection, and pipeline stages run through
- * the same runtime as the memory adapter so behaviour stays identical.
+ * Filters, sorting, and pagination are compiled to SQL; selection and pipeline
+ * stages run through the same runtime as the memory adapter so behaviour stays
+ * identical.
  */
 export abstract class SqlAdapter implements Adapter {
   readonly name: string;
@@ -120,29 +121,66 @@ export abstract class SqlAdapter implements Adapter {
   private async fetchDocs(
     collection: string,
     where: NormalizedQuery["where"],
-    limit?: number,
+    options: {
+      limit?: number;
+      sort?: NormalizedSort;
+      page?: { limit: number; offset: number };
+      deterministic?: boolean;
+    } = {},
   ): Promise<Record<string, unknown>[]> {
     const table = await this.table(collection);
     const params = this.params();
     const whereSql = compileWhere(where, this.dialect, params);
-    const sql = `SELECT doc FROM ${table} WHERE ${whereSql}${
-      limit === undefined ? "" : ` LIMIT ${limit}`
-    }`;
+
+    const order: string[] = [];
+    for (const { field, direction } of options.sort ?? []) {
+      order.push(this.dialect.orderBy(field, direction, params));
+    }
+    if (order.length === 0 && options.deterministic) {
+      order.push(`${this.dialect.quote("id")} ASC`);
+    }
+
+    let sql = `SELECT doc FROM ${table} WHERE ${whereSql}`;
+    if (order.length > 0) sql += ` ORDER BY ${order.join(", ")}`;
+    if (options.page) {
+      sql += ` LIMIT ${options.page.limit} OFFSET ${options.page.offset}`;
+    } else if (options.limit !== undefined) {
+      sql += ` LIMIT ${options.limit}`;
+    }
+
     const rows = await this.run(sql, params.values);
     return rows.map((row) => this.decode(row.doc));
   }
 
-  private async list<T>(query: NormalizedQuery): Promise<AdapterResult<T>> {
-    const docs = await this.fetchDocs(query.entity.collection, query.where);
-    const sorted = applySort(docs, query.sort);
-    const paged = applyPage(sorted, query.page);
-    const items = paged.map((doc) => applySelect(doc, query.select));
+  private async countDocs(collection: string, where: NormalizedQuery["where"]): Promise<number> {
+    const table = await this.table(collection);
+    const params = this.params();
+    const whereSql = compileWhere(where, this.dialect, params);
+    const rows = await this.run(
+      `SELECT COUNT(*) AS count FROM ${table} WHERE ${whereSql}`,
+      params.values,
+    );
 
-    return { kind: "items", items: items as T[], total: docs.length };
+    return Number(rows[0]?.count ?? 0);
+  }
+
+  private async list<T>(query: NormalizedQuery): Promise<AdapterResult<T>> {
+    const total = await this.countDocs(query.entity.collection, query.where);
+    const docs = await this.fetchDocs(query.entity.collection, query.where, {
+      ...(query.sort ? { sort: query.sort } : {}),
+      ...(query.page ? { page: query.page } : {}),
+    });
+    const items = docs.map((doc) => applySelect(doc, query.select));
+
+    return { kind: "items", items: items as T[], total };
   }
 
   private async get<T>(query: NormalizedQuery): Promise<AdapterResult<T>> {
-    const docs = await this.fetchDocs(query.entity.collection, query.where, 1);
+    const docs = await this.fetchDocs(query.entity.collection, query.where, {
+      limit: 1,
+      deterministic: true,
+      ...(query.sort ? { sort: query.sort } : {}),
+    });
     const doc = docs[0];
 
     return {
@@ -160,6 +198,10 @@ export abstract class SqlAdapter implements Adapter {
     const many = Array.isArray(data);
     const input: unknown[] = many ? data : [data];
     const idField = query.entity.idField;
+
+    if (many && input.length === 0) {
+      return { kind: "items", items: [] };
+    }
 
     const docs = input.map((item) => {
       if (!isPlainObject(item)) {

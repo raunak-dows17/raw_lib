@@ -1,4 +1,5 @@
 import { RawLibError, toRawLibError } from "../core/errors";
+import { isUnsafeKey, setOwn } from "../core/utils";
 import { deviceFromRequest } from "./context";
 import { HandlerRegistry, parseTarget } from "./registry";
 import type {
@@ -146,7 +147,7 @@ export class Rawly {
     const results: Record<string, IntentResult> = {};
 
     for (const { key, value } of settled) {
-      results[key] = value;
+      setOwn(results, key, value);
     }
 
     return {
@@ -266,6 +267,12 @@ function assignKeys(intents: Intent[]): string[] {
     if (intent.key !== undefined) {
       if (typeof intent.key !== "string" || intent.key.length === 0) {
         throw new RawLibError("VALIDATION_FAILED", "`intent.key` must be a non-empty string");
+      }
+      if (isUnsafeKey(intent.key)) {
+        throw new RawLibError(
+          "VALIDATION_FAILED",
+          `\`intent.key\` cannot be a reserved key: \`${intent.key}\``,
+        );
       }
       if (used.has(intent.key)) {
         throw new RawLibError("VALIDATION_FAILED", `Duplicate intent key: ${intent.key}`);

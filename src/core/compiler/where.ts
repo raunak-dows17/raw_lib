@@ -1,7 +1,7 @@
 import { RawLibError } from "../errors";
 import type { CompiledWhere } from "../types/normalized";
 import type { Where } from "../types/query";
-import { isPlainObject } from "../utils";
+import { assertSafePath, isPlainObject } from "../utils";
 
 const COMPARISON_OPS = new Set(["eq", "ne", "gt", "gte", "lt", "lte"]);
 const ARRAY_OPS = new Set(["in", "nin"]);
@@ -24,18 +24,29 @@ export function compileWhere<T>(where?: Where<T>): CompiledWhere | undefined {
       if (!Array.isArray(value)) {
         throw new RawLibError("VALIDATION_FAILED", `\`${key}\` must be an array`);
       }
-      const nested = value
-        .map((item) => compileWhere(item as Where<T>))
-        .filter((item): item is CompiledWhere => item !== undefined);
-      if (nested.length > 0) {
-        clauses.push({ kind: key === "$and" ? "and" : "or", clauses: nested });
+      if (value.length === 0) {
+        throw new RawLibError("VALIDATION_FAILED", `\`${key}\` must contain at least one filter`);
       }
+
+      const nested: CompiledWhere[] = [];
+      for (const item of value) {
+        const compiled = compileWhere(item as Where<T>);
+        if (!compiled) {
+          throw new RawLibError("VALIDATION_FAILED", `\`${key}\` contains an empty filter`);
+        }
+        nested.push(compiled);
+      }
+
+      clauses.push({ kind: key === "$and" ? "and" : "or", clauses: nested });
       continue;
     }
 
     if (key === "$not") {
       const nested = compileWhere(value as Where<T>);
-      if (nested) clauses.push({ kind: "not", clause: nested });
+      if (!nested) {
+        throw new RawLibError("VALIDATION_FAILED", "`$not` requires a non-empty filter");
+      }
+      clauses.push({ kind: "not", clause: nested });
       continue;
     }
 
@@ -52,6 +63,8 @@ export function compileWhere<T>(where?: Where<T>): CompiledWhere | undefined {
 }
 
 function compileField(field: string, value: unknown): CompiledWhere[] {
+  assertSafePath(field);
+
   if (value === null) {
     return [{ kind: "presence", field, op: "isNull", value: true }];
   }

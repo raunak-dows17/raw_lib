@@ -1,5 +1,5 @@
 import { RawLibError } from "../core/errors";
-import { clone, isPlainObject } from "../core/utils";
+import { clone, isPlainObject, setOwn } from "../core/utils";
 import type {
   InferSchema,
   InferShape,
@@ -340,7 +340,9 @@ export class ObjectSchema<S extends Shape> extends SchemaImpl<InferShape<S>> {
       for (const [key, schema] of Object.entries(shape)) {
         const result = parseAt(schema, value[key], joinPath(path, key));
         if (!result.ok) issues.push(...result.issues);
-        else if (result.value !== undefined || key in value) output[key] = result.value;
+        else if (result.value !== undefined || Object.hasOwn(value, key)) {
+          setOwn(output, key, result.value);
+        }
       }
 
       return issues.length > 0

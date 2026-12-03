@@ -65,9 +65,9 @@ export function matches(row: Record<string, unknown>, where?: CompiledWhere): bo
       const value = getPath(row, where.field);
       switch (where.op) {
         case "eq":
-          return valuesEqual(value, where.value);
+          return equalFieldValue(value, where.value);
         case "ne":
-          return !valuesEqual(value, where.value);
+          return !equalFieldValue(value, where.value);
         case "gt":
           return compareForOrder(value, where.value) > 0;
         case "gte":
@@ -117,6 +117,18 @@ export function matches(row: Record<string, unknown>, where?: CompiledWhere): bo
     default:
       return false;
   }
+}
+
+/**
+ * Equality with MongoDB-style array semantics: a scalar query matches an array
+ * element, while an array query must match the whole array. This keeps `eq`
+ * consistent with `in` across the memory, SQL, and Mongo adapters.
+ */
+function equalFieldValue(fieldValue: unknown, queryValue: unknown): boolean {
+  if (Array.isArray(fieldValue) && !Array.isArray(queryValue)) {
+    return fieldValue.some((item) => valuesEqual(item, queryValue));
+  }
+  return valuesEqual(fieldValue, queryValue);
 }
 
 export function compareForOrder(left: unknown, right: unknown): number {

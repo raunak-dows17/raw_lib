@@ -217,6 +217,25 @@ describe("OTP verification", () => {
     expect(verified.ok).toBe(true);
   });
 
+  it("does not issue a session for non-login codes", async () => {
+    const { auth, sent } = harness();
+    await seedUser(auth);
+    const request = await auth.login.otp.request({
+      contact: "ada@acme.com",
+      purpose: "verify",
+    });
+    if (!request.ok) throw new Error("request failed");
+
+    const result = await auth.login.otp.verify({
+      otpId: request.data.otpId,
+      code: sent[0]?.code ?? "",
+      device: { deviceId: "device-1" },
+    });
+
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.code).toBe("OTP_INVALID");
+  });
+
   it("supports phone contacts", async () => {
     const { auth, sent } = harness();
     await seedUser(auth);

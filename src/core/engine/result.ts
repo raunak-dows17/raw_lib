@@ -48,7 +48,15 @@ export function mapAdapterResult<T>(
         };
       }
 
-      return { ok: true, data: { id: result.id ?? null } as T, meta: { tookMs, adapter } };
+      return {
+        ok: true,
+        data: { id: result.id ?? null } as T,
+        meta: {
+          tookMs,
+          adapter,
+          ...(result.matched !== undefined ? { matched: result.matched } : {}),
+        },
+      };
     }
   }
 }

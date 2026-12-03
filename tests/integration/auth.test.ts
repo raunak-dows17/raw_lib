@@ -87,6 +87,30 @@ describe("auth registration", () => {
     }
   });
 
+  it("serializes concurrent registration for the same identifier", async () => {
+    const { auth, db } = harness();
+
+    const results = await Promise.all([
+      auth.register({ email: "dup@acme.com", password: "correct horse battery" }),
+      auth.register({ email: "dup@acme.com", password: "correct horse battery" }),
+      auth.register({
+        email: "dup@acme.com",
+        username: "different",
+        password: "correct horse battery",
+      }),
+    ]);
+
+    const successes = results.filter((result) => result.ok);
+    const conflicts = results.filter((result) => !result.ok && result.error.code === "CONFLICT");
+
+    expect(successes).toHaveLength(1);
+    expect(conflicts).toHaveLength(2);
+
+    const count = await db.execute<number>({ op: "count", entity: "users" });
+    expect(count.ok).toBe(true);
+    if (count.ok) expect(count.data).toBe(1);
+  });
+
   it("validates the password and identifier requirements", async () => {
     const { auth } = harness();
 
@@ -274,6 +298,28 @@ describe("refresh rotation", () => {
 
     const verified = await auth.verify({ accessToken: refreshed.data.accessToken });
     expect(verified.ok).toBe(true);
+  });
+
+  it("rotates a refresh token only once under concurrency", async () => {
+    const { auth } = harness();
+    const first = await register(auth);
+
+    const results = await Promise.all([
+      auth.refresh({ refreshToken: first.refreshToken }),
+      auth.refresh({ refreshToken: first.refreshToken }),
+    ]);
+
+    const successes = results.filter((result) => result.ok);
+    const failures = results.filter((result) => !result.ok);
+
+    expect(successes).toHaveLength(1);
+    expect(failures).toHaveLength(1);
+    if (!failures[0]?.ok) expect(failures[0].error.code).toBe("TOKEN_INVALID");
+
+    if (!successes[0]?.ok) return;
+    const winner = successes[0].data.refreshToken;
+    const next = await auth.refresh({ refreshToken: winner });
+    expect(next.ok).toBe(true);
   });
 
   it("revokes the session family when a rotated token is reused", async () => {
@@ -521,5 +567,10 @@ describe("createAuth validation", () => {
     expect(() =>
       createAuth({ db: createRawQl({ adapter: new MemoryAdapter() }), secret: "short" }),
     ).toThrow(/secret/);
+
+    // The limit is bytes, not characters: eight emoji are 32 UTF-8 bytes.
+    const db = createRawQl({ adapter: new MemoryAdapter() });
+    expect(() => createAuth({ db, secret: "😀".repeat(8) })).not.toThrow();
+    expect(() => createAuth({ db, secret: "😀".repeat(3) })).toThrow(/secret/);
   });
 });

@@ -12,6 +12,7 @@ export type OpenAIOptions = {
 };
 
 type OpenAITool = {
+  id: string;
   type: "function";
   function: { name: string; arguments: string };
 };
@@ -108,6 +109,7 @@ function toMessages(input: AgentModelInput): OpenAIMessage[] {
         ...(message.toolCalls && message.toolCalls.length > 0
           ? {
               tool_calls: message.toolCalls.map((call) => ({
+                id: call.id,
                 type: "function" as const,
                 function: {
                   name: call.name,

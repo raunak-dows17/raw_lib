@@ -3,6 +3,44 @@
 All notable changes to `raw_lib`. The format follows [Keep a Changelog](https://keepachangelog.com/)
 and the project follows [Semantic Versioning](https://semver.org/).
 
+## [2.2.4] - 2026-12-03
+
+Security and correctness hardening from the 2.2.3 audit.
+
+### Security
+
+- **Fail-closed writes.** Empty logical filters (`$and: []`, `$or: []`, `$not: {}`) and filters
+  that compile to nothing are rejected instead of updating or deleting every row. Writes validate
+  the compiled filter.
+- **Prototype-pollution guard.** Field paths containing `__proto__`, `constructor`, or
+  `prototype` are rejected in filters, selects, pipelines, Val schemas, and Rawly results.
+- **Atomic auth.** Concurrent refresh rotation uses compare-and-set, so exactly one caller wins;
+  registration serializes on the email/username/phone identity. Add database unique indexes for
+  cross-process enforcement.
+- **Fail-closed tenant scope.** A configured agent `tenantScope` that resolves to nothing rejects
+  the request, and `$lookup` pipelines are scoped with the same tenant filter.
+- **Redaction cannot be queried.** Redacted fields are denied in filters, sorts, and grouping,
+  including nested lookup output.
+- **Rawly cookie rotation.** The HTTP handler writes rotated access/refresh tokens back as
+  `HttpOnly` cookies so repeated requests stay authenticated.
+
+### Fixed
+
+- OpenAI history replay includes tool-call ids.
+- SQL adapters push `ORDER BY`/`LIMIT`/`OFFSET` into SQL and make `get` deterministic.
+- SQLite accepts an empty `create` batch; memory reports duplicate ids as `CONFLICT`.
+- `undefined` update fields are skipped consistently across adapters.
+- Scalar equality matches array elements consistently across memory, SQL, and Mongo.
+- Rawly can map intent failures to HTTP statuses with `failOnIntentError`.
+- Rawly HTTP supports `maxBodyBytes` (1 MiB default) and a `cors` option that answers preflights,
+  rejects unknown origins, and validates credentials/origin combinations.
+- Acknowledged writes expose the matched row count in `meta.matched`.
+- Agent pipelines clamp `$limit` (including nested `$lookup` pipelines) to `maxRows`.
+- Agent `describe_entity` schema sampling goes through the policy guard, so it respects tenant
+  scope instead of reading an arbitrary row.
+- OTP login refuses codes issued for non-login purposes, and the auth secret minimum is measured
+  in UTF-8 bytes.
+
 ## [2.2.3] - 2026-12-01
 
 ### Fixed

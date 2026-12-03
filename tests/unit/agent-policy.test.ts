@@ -138,6 +138,40 @@ describe("guardQuery", () => {
     if (defaulted.ok) expect(defaulted.data.query.page?.limit).toBe(25);
   });
 
+  it("clamps pipeline limits to the row budget", async () => {
+    const policy = normalizePolicy({ maxRows: 10 }, entities);
+    const result = await guard(
+      {
+        op: "aggregate",
+        entity: "orders",
+        pipeline: [
+          { $limit: 500 },
+          {
+            $lookup: {
+              from: "users",
+              localField: "userId",
+              foreignField: "id",
+              as: "user",
+              pipeline: [{ $limit: 99 }],
+            },
+          },
+        ],
+      },
+      policy,
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const pipeline = result.data.query.pipeline ?? [];
+    expect(pipeline[0]).toEqual({ $limit: 10 });
+    expect((pipeline[1] as { $lookup: { pipeline: unknown[] } }).$lookup.pipeline).toEqual([
+      { $limit: 10 },
+    ]);
+    expect(result.data.decisions).toContain("Clamped $limit from 500 to 10");
+    expect(result.data.decisions).toContain("Clamped $limit from 99 to 10");
+  });
+
   it("rejects invalid page values", async () => {
     const zero = await guard({ op: "list", entity: "users", page: { limit: 0 } });
     const offset = await guard({ op: "list", entity: "users", page: { offset: -1 } });
@@ -433,6 +467,90 @@ describe("guardQuery edge cases", () => {
     const empty = await guard({ op: "list", entity: "users" }, scoped, { tenant: "t1" });
     expect(empty.ok).toBe(true);
     if (empty.ok) expect(empty.data.query.where).toEqual({ tenantId: "t1" });
+  });
+
+  it("fails closed when a tenant scope cannot be resolved", async () => {
+    const scoped = normalizePolicy(
+      { tenantScope: (context) => ({ tenantId: context.tenant }) },
+      entities,
+    );
+
+    const missing = await guard({ op: "list", entity: "users" }, scoped);
+    expect(missing.ok).toBe(false);
+    if (!missing.ok) expect(missing.error.code).toBe("FORBIDDEN");
+
+    const blank = normalizePolicy({ tenantScope: () => ({}) }, entities);
+    const empty = await guard({ op: "list", entity: "users" }, blank, { tenant: "t1" });
+    expect(empty.ok).toBe(false);
+    if (!empty.ok) expect(empty.error.code).toBe("FORBIDDEN");
+  });
+
+  it("rejects filtering, sorting, and grouping by redacted fields", async () => {
+    const policy = normalizePolicy({ redactFields: { users: ["email"] } }, entities);
+
+    const rejected = [
+      { op: "list", entity: "users", where: { email: "ada@acme.com" } },
+      { op: "list", entity: "users", sort: { email: "asc" } },
+      { op: "aggregate", entity: "users", pipeline: [{ $group: { by: "email" } }] },
+      {
+        op: "aggregate",
+        entity: "users",
+        pipeline: [{ $group: { by: "id", fields: { lowest: { op: "min", field: "email" } } } }],
+      },
+      { op: "aggregate", entity: "users", pipeline: [{ $match: { email: "ada@acme.com" } }] },
+    ];
+
+    for (const query of rejected) {
+      const result = await guard(query, policy);
+      expect(result.ok).toBe(false);
+      if (!result.ok) expect(result.error.code).toBe("FORBIDDEN");
+    }
+
+    // Selecting a redacted field is allowed; the value is redacted after execution.
+    const select = await guard({ op: "list", entity: "users", select: ["email"] }, policy);
+    expect(select.ok).toBe(true);
+  });
+
+  it("scopes lookups to the tenant", async () => {
+    const scoped = normalizePolicy(
+      { tenantScope: (context) => ({ tenantId: context.tenant }) },
+      entities,
+    );
+
+    const result = await guard(
+      {
+        op: "aggregate",
+        entity: "orders",
+        pipeline: [
+          {
+            $lookup: {
+              from: "users",
+              localField: "userId",
+              foreignField: "id",
+              as: "user",
+            },
+          },
+        ],
+      },
+      scoped,
+      { tenant: "t1" },
+    );
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    expect(result.data.query.pipeline).toEqual([
+      { $match: { tenantId: "t1" } },
+      {
+        $lookup: {
+          from: "users",
+          localField: "userId",
+          foreignField: "id",
+          as: "user",
+          pipeline: [{ $match: { tenantId: "t1" } }],
+        },
+      },
+    ]);
   });
 
   it("counts nested pipeline stages", () => {

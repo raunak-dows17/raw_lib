@@ -228,6 +228,39 @@ export function runAdapterContractTests(name: string, createHarness: ContractFac
       }
     });
 
+    it("creates nothing from an empty array", async () => {
+      const users = db.entity<User>("users");
+
+      const result = await users.create({ data: [] });
+      const count = await users.count();
+
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.data).toEqual([]);
+      expect(count.ok && count.data).toBe(3);
+    });
+
+    it("reports duplicate ids as CONFLICT", async () => {
+      const users = db.entity<User>("users");
+
+      const duplicate = await users.create({
+        data: { id: "u1", name: "Impostor", email: "i@x.com", role: "member", age: 1 },
+      });
+
+      expect(duplicate.ok).toBe(false);
+      if (!duplicate.ok) expect(duplicate.error.code).toBe("CONFLICT");
+    });
+
+    it("matches a scalar against array elements", async () => {
+      const result = await db.execute<User[]>({
+        op: "list",
+        entity: "users",
+        where: { tags: "db" },
+      });
+
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.data.map((user) => user.id)).toEqual(["u1"]);
+    });
+
     it("updates matching rows", async () => {
       const users = db.entity<User>("users");
 
@@ -237,6 +270,25 @@ export function runAdapterContractTests(name: string, createHarness: ContractFac
       expect(updated.ok).toBe(true);
       if (updated.ok) expect(updated.data.id).toBe("u1");
       expect(found.ok && found.data?.age).toBe(37);
+    });
+
+    it("ignores undefined values on update", async () => {
+      const users = db.entity<User>("users");
+
+      await users.update({ id: "u1", data: { plan: undefined, age: 37 } as never });
+      const found = await users.get({ id: "u1" });
+
+      expect(found.ok && found.data?.plan).toBe("pro");
+      expect(found.ok && found.data?.age).toBe(37);
+    });
+
+    it("reports all matches for an empty patch", async () => {
+      const users = db.entity<User>("users");
+      const result = await users.update({ where: { role: "admin" }, data: {} });
+
+      expect(result.ok).toBe(true);
+      if (result.ok) expect(result.data.id).toBeTruthy();
+      expect(result.ok && result.meta?.matched).toBe(2);
     });
 
     it("does not change the id on update", async () => {

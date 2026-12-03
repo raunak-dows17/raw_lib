@@ -81,9 +81,15 @@ export const postgresDialect: SqlDialect = {
   },
 
   equals(field: string, value: unknown, params: SqlParams): string {
-    if (value === undefined) return `${this.jsonValue(field, params)} IS NULL`;
-    if (value === null) return `${this.jsonValue(field, params)} = 'null'::jsonb`;
-    return `${this.jsonValue(field, params)} = ${params.add(JSON.stringify(value))}::jsonb`;
+    const json = this.jsonValue(field, params);
+    if (value === undefined) return `${json} IS NULL`;
+    if (value === null) return `${json} = 'null'::jsonb`;
+
+    const candidate = `${params.add(JSON.stringify(value))}::jsonb`;
+    if (Array.isArray(value)) return `${json} = ${candidate}`;
+
+    // MongoDB-style equality: a scalar also matches an element of an array.
+    return `(${json} = ${candidate} OR (jsonb_typeof(${json}) = 'array' AND EXISTS (SELECT 1 FROM jsonb_array_elements(${json}) AS e WHERE e = ${candidate})))`;
   },
 
   compare(field: string, op: CompareOp, value: unknown, params: SqlParams): string {
@@ -128,6 +134,12 @@ export const postgresDialect: SqlDialect = {
     return values.includes(undefined)
       ? `(${expression} OR ${valueExpression} IS NULL)`
       : expression;
+  },
+
+  orderBy(field: string, direction: "asc" | "desc", params: SqlParams): string {
+    const value = `(doc #> (${params.add(pathParam(field))}::text[]))`;
+    const order = direction === "asc" ? "ASC" : "DESC";
+    return `${value} ${order} NULLS LAST`;
   },
 
   textMatch(field: string, op: TextOp, value: string, params: SqlParams): string {

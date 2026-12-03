@@ -5,6 +5,9 @@ import {
   deletePath,
   getPath,
   isPlainObject,
+  isUnsafeKey,
+  isUnsafePath,
+  setOwn,
   setPath,
   valuesEqual,
 } from "../../src/core/utils";
@@ -51,6 +54,25 @@ describe("getPath", () => {
     expect(getPath(undefined, "a")).toBeUndefined();
     expect(getPath(null, "a")).toBeUndefined();
   });
+
+  it("does not read through the prototype chain", () => {
+    expect(getPath({}, "__proto__")).toBeUndefined();
+    expect(getPath({}, "constructor")).toBeUndefined();
+    expect(getPath({ a: {} }, "a.prototype")).toBeUndefined();
+  });
+});
+
+describe("path safety helpers", () => {
+  it("detects unsafe keys and paths", () => {
+    expect(isUnsafeKey("__proto__")).toBe(true);
+    expect(isUnsafeKey("constructor")).toBe(true);
+    expect(isUnsafeKey("prototype")).toBe(true);
+    expect(isUnsafeKey("name")).toBe(false);
+
+    expect(isUnsafePath("a.__proto__.b")).toBe(true);
+    expect(isUnsafePath("a.constructor")).toBe(true);
+    expect(isUnsafePath("a.b")).toBe(false);
+  });
 });
 
 describe("setPath and deletePath", () => {
@@ -77,6 +99,23 @@ describe("setPath and deletePath", () => {
     expect(() => deletePath(target, "a.b")).not.toThrow();
     expect(() => deletePath(target, "x.y.z")).not.toThrow();
     expect(target).toEqual({ a: 1 });
+  });
+
+  it("rejects prototype-polluting paths", () => {
+    const target: Record<string, unknown> = {};
+    expect(() => setPath(target, "__proto__.polluted", true)).toThrow();
+    expect(() => setPath(target, "a.constructor.prototype.polluted", true)).toThrow();
+    expect(() => deletePath(target, "__proto__.polluted")).toThrow();
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it("setOwn writes reserved keys as own properties", () => {
+    const target: Record<string, unknown> = {};
+    setOwn(target, "__proto__", { polluted: true });
+
+    expect(Object.getPrototypeOf(target)).toBe(Object.prototype);
+    expect(Object.hasOwn(target, "__proto__")).toBe(true);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
   });
 });
 

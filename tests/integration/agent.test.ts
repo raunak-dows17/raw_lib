@@ -158,6 +158,91 @@ describe("createDataAgent", () => {
     expect(result.data.audit.policyDecisions).toContain("Injected tenant scope into the filter");
   });
 
+  it("redacts nested lookup results", async () => {
+    const db = setup();
+    const agent = createDataAgent({
+      db,
+      entities,
+      policy: { allowOps: ["aggregate"], redactFields: { users: ["email"] } },
+      model: mockModel([
+        callTool("query", {
+          query: {
+            op: "aggregate",
+            entity: "orders",
+            pipeline: [
+              {
+                $lookup: {
+                  from: "users",
+                  localField: "userId",
+                  foreignField: "id",
+                  as: "user",
+                },
+              },
+            ],
+          },
+        }),
+        finalAnswer("Here are the orders."),
+      ]),
+    });
+
+    const result = await agent.run("Orders with users");
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const serialized = JSON.stringify(result.data.data);
+    expect(serialized).not.toContain("ada@acme.com");
+    expect(serialized).not.toContain("linus@acme.com");
+    expect(serialized).toContain("[redacted]");
+  });
+
+  it("scopes lookups so other tenants cannot leak through joins", async () => {
+    const db = setup();
+    const agent = createDataAgent({
+      db,
+      entities,
+      policy: {
+        allowOps: ["aggregate"],
+        tenantScope: (context) => ({ tenantId: context.tenant }),
+      },
+      model: mockModel([
+        callTool("query", {
+          query: {
+            op: "aggregate",
+            entity: "orders",
+            pipeline: [
+              { $match: { tenantId: "t1" } },
+              {
+                $lookup: {
+                  from: "users",
+                  localField: "userId",
+                  foreignField: "id",
+                  as: "user",
+                },
+              },
+            ],
+          },
+        }),
+        finalAnswer("Here are the orders."),
+      ]),
+    });
+
+    const result = await agent.run("Orders with their users", { tenant: "t1" });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+
+    const rows = result.data.data as {
+      tenantId: string;
+      user: { tenantId: string; email: string }[];
+    }[];
+
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.tenantId).toBe("t1");
+      for (const user of row.user) expect(user.tenantId).toBe("t1");
+    }
+    expect(JSON.stringify(rows)).not.toContain("grace@other.com");
+  });
+
   it("repairs invalid queries and retries", async () => {
     const agent = createDataAgent({
       db: setup(),
